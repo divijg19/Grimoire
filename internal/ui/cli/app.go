@@ -1,8 +1,10 @@
+// Package cli implements the line-based CLI and REPL.
 package cli
 
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -10,39 +12,67 @@ import (
 	"github.com/divijg19/Grimoire/internal/ports"
 )
 
+// App is the line-based CLI shell.
 type App struct {
 	state *engine.State
 	store ports.Store
 	rng   ports.RNG
+	dev   bool
+
+	in  io.Reader
+	out io.Writer
+
+	interactive bool
+	scanner     *bufio.Scanner
 }
 
-func NewApp(state *engine.State, store ports.Store, rng ports.RNG) *App {
+// NewApp creates a CLI app bound to stdin/stdout.
+func NewApp(state *engine.State, store ports.Store, rng ports.RNG, dev bool) *App {
 	return &App{
 		state: state,
 		store: store,
 		rng:   rng,
+		dev:   dev,
+		in:    os.Stdin,
+		out:   os.Stdout,
 	}
 }
 
-func (a *App) Run() {
-	reader := bufio.NewScanner(os.Stdin)
+// RunOnce executes a single command without entering the REPL.
+func (a *App) RunOnce(args []string) {
+	if len(args) == 0 {
+		return
+	}
+	a.dispatch(strings.Join(args, " "))
+}
 
-	fmt.Println(cs("Grimoire — interactive mode. Type 'help'.", bold, cyan))
-	RenderHUD(a.state)
+// Run starts the interactive REPL.
+func (a *App) Run() {
+	a.interactive = true
+	a.scanner = bufio.NewScanner(a.in)
+
+	fmt.Fprintln(a.out, cs("Grimoire — interactive mode. Type 'help'.", bold, cyan))
+	RenderHUD(a.out, a.state)
 
 	for {
-		fmt.Print(cs("> ", bold, cyan))
-		if !reader.Scan() {
-			fmt.Println(cs("\nExiting and saving...", yellow))
+		prompt := "> "
+		if a.state.Encounter != nil {
+			prompt = "⚔ > "
+		}
+		fmt.Fprint(a.out, cs(prompt, bold, cyan))
+		if !a.scanner.Scan() {
+			fmt.Fprintln(a.out, cs("\nExiting and saving...", yellow))
 			_ = a.store.Save(a.state)
 			return
 		}
 
-		line := strings.TrimSpace(reader.Text())
+		line := strings.TrimSpace(a.scanner.Text())
 		if line == "" {
 			continue
 		}
 
-		a.dispatch(line)
+		if a.dispatch(line) {
+			return
+		}
 	}
 }

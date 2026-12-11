@@ -1,3 +1,4 @@
+// Package ports defines the interfaces shared by the engine, adapters and UI.
 package ports
 
 // RNG defines the randomness interface used by the engine.

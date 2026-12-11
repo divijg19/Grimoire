@@ -1,15 +1,31 @@
 package cli
 
-import "fmt"
+import (
+	"fmt"
+	"io"
 
-// PrintHelp prints available CLI commands.
-func PrintHelp() {
-	fmt.Println(cs("Commands:", bold, cyan))
-	fmt.Println(cs("status", bold, green) + " " + c("Show HUD", dim))
-	fmt.Println(cs("explore", bold, green) + " " + c("Explore for events/loot/enemies", dim))
-	fmt.Println(cs("hunt [extra_sp]", bold, green) + " " + c("Hunt enemies; stake extra SP", dim))
-	fmt.Println(cs("rest [sp]", bold, green) + " " + c("Convert SP into HP", dim))
-	fmt.Println(cs("use <item_id>", bold, green) + " " + c("Use an item", dim))
-	fmt.Println(cs("save", bold, green) + " " + c("Save game", dim))
-	fmt.Println(cs("exit / quit", bold, green) + " " + c("Save and exit", dim))
+	"github.com/divijg19/Grimoire/internal/ui"
+)
+
+// PrintHelp prints grouped CLI commands, optionally filtered by topic.
+func PrintHelp(w io.Writer, dev bool, topic string) {
+	printed := 0
+	for _, section := range ui.Sections(dev) {
+		if !ui.SectionMatches(section, topic) {
+			continue
+		}
+		printed++
+		fmt.Fprintln(w, cs(section.Name, bold, yellow))
+		for _, cmd := range section.Commands {
+			lines := ui.WrapText(cmd.Help, 48)
+			fmt.Fprintf(w, "  %-22s %s\n", cmd.Usage(), c(lines[0], dim))
+			for _, extra := range lines[1:] {
+				fmt.Fprintf(w, "  %-22s %s\n", "", c(extra, dim))
+			}
+		}
+		fmt.Fprintln(w)
+	}
+	if printed == 0 {
+		fmt.Fprintln(w, c("No help for that topic.", yellow))
+	}
 }

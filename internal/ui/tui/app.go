@@ -1,52 +1,101 @@
+// Package tui implements the full-screen terminal UI.
 package tui
 
 import (
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/divijg19/Grimoire/internal/engine"
 	"github.com/divijg19/Grimoire/internal/ports"
+	"github.com/divijg19/Grimoire/internal/ui"
 )
 
+// App is the full-screen TUI frontend.
 type App struct {
 	state *engine.State
 	store ports.Store
 	rng   ports.RNG
+	dev   bool
 }
 
-func NewApp(state *engine.State, store ports.Store, rng ports.RNG) *App {
-	return &App{state: state, store: store, rng: rng}
+// NewApp creates a TUI app bound to the given state, store and RNG.
+func NewApp(state *engine.State, store ports.Store, rng ports.RNG, dev bool) *App {
+	return &App{state: state, store: store, rng: rng, dev: dev}
 }
 
+// Run starts the Bubble Tea program.
 func (a *App) Run() error {
 	m := newModel(a.state, a.store, a.rng)
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	m.dev = a.dev
+	p := tea.NewProgram(m)
 	_, err := p.Run()
 	return err
 }
+
+type sidePanel int
+
+const (
+	panelPack sidePanel = iota
+	panelShop
+	panelQuest
+	panelArcana
+)
+
+type overlayKind int
+
+const (
+	overlayNone overlayKind = iota
+	overlayInventory
+	overlaySkillTree
+	overlayPicker
+	overlayMap
+)
+
+type focusArea int
+
+const (
+	focusInput focusArea = iota
+	focusLog
+	focusRail
+)
 
 type model struct {
 	state *engine.State
 	store ports.Store
 	rng   ports.RNG
 
-	input      textinput.Model
-	viewport   viewport.Model
-	logs       []string
-	history    []string
-	historyPos int
+	input             textinput.Model
+	viewport          viewport.Model
+	logs              []LogEntry
+	logFilter         LogFilter
+	logFollow         bool
+	history           []string
+	historyPos        int
+	panel             sidePanel
+	overlay           overlayKind
+	inventory         inventoryOverlay
+	skillTree         skillTreeOverlay
+	picker            pickerOverlay
+	mapOverlay        mapOverlay
+	focus             focusArea
+	combatCursor      int
+	combatMenu        combatMenu
+	combatSkillCursor int
+	packCursor        int
+	packOffset        int
+	packRows          int
+	packLastClick     int
 
 	width  int
 	height int
 
+	dev      bool
 	quitting bool
 }
 
@@ -57,16 +106,22 @@ func newModel(state *engine.State, store ports.Store, rng ports.RNG) model {
 	input.Prompt = "❯ "
 	input.CharLimit = 256
 
-	vp := viewport.New(0, 0)
+	vp := viewport.New()
 	vp.SetContent("")
 
 	m := model{
-		state:      state,
-		store:      store,
-		rng:        rng,
-		input:      input,
-		viewport:   vp,
-		historyPos: -1,
+		state:         state,
+		store:         store,
+		rng:           rng,
+		input:         input,
+		viewport:      vp,
+		historyPos:    -1,
+		inventory:     newInventoryOverlay(),
+		skillTree:     newSkillTreeOverlay(),
+		picker:        newPickerOverlay(),
+		mapOverlay:    newMapOverlay(),
+		logFollow:     true,
+		packLastClick: -1,
 	}
 	m.addLines(
 		welcomeLine,
@@ -87,65 +142,112 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "ctrl+c":
-			_ = m.store.Save(m.state)
+	case tea.KeyPressMsg:
+		if msg.String() == "ctrl+c" {
+			if m.store != nil {
+				_ = m.store.Save(m.state)
+			}
 			m.quitting = true
 			return m, tea.Quit
-
+		}
+		if m.overlay != overlayNone {
+			switch m.overlay {
+			case overlaySkillTree:
+				return m.updateSkillTree(msg)
+			case overlayPicker:
+				return m.updatePicker(msg)
+			case overlayMap:
+				return m.updateMapOverlay(msg)
+			default:
+				return m.updateInventory(msg)
+			}
+		}
+		if m.state.Encounter != nil {
+			return m.updateCombat(msg)
+		}
+		switch msg.String() {
 		case "pgup":
 			m.viewport.HalfPageUp()
+			m.logFollow = m.viewport.AtBottom()
 			return m, nil
 
 		case "pgdown":
 			m.viewport.HalfPageDown()
+			m.logFollow = m.viewport.AtBottom()
 			return m, nil
 
 		case "home":
 			m.viewport.GotoTop()
+			m.logFollow = false
 			return m, nil
 
 		case "end":
 			m.viewport.GotoBottom()
+			m.logFollow = true
 			return m, nil
 
 		case "ctrl+k":
 			m.viewport.ScrollUp(1)
+			m.logFollow = m.viewport.AtBottom()
 			return m, nil
 
 		case "ctrl+j":
 			m.viewport.ScrollDown(1)
+			m.logFollow = m.viewport.AtBottom()
+			return m, nil
+
+		case "ctrl+f":
+			m.cycleLogFilter()
+			return m, nil
+
+		case "tab":
+			m.cycleFocus(1)
+			return m, nil
+
+		case "shift+tab":
+			m.cycleFocus(-1)
+			return m, nil
+
+		case "esc":
+			if m.focus != focusInput {
+				m.setFocus(focusInput)
+				return m, nil
+			}
+			m.panel = panelPack
 			return m, nil
 
 		case "up":
-			if len(m.history) == 0 {
-				break
+			switch m.focus {
+			case focusLog:
+				m.viewport.ScrollUp(1)
+				m.logFollow = m.viewport.AtBottom()
+			case focusRail:
+				m.movePack(-1)
+			default:
+				m.historyUp()
 			}
-			if m.historyPos < 0 {
-				m.historyPos = len(m.history) - 1
-			} else if m.historyPos > 0 {
-				m.historyPos--
-			}
-			m.input.SetValue(m.history[m.historyPos])
-			m.input.CursorEnd()
 			return m, nil
 
 		case "down":
-			if len(m.history) == 0 || m.historyPos < 0 {
-				break
+			switch m.focus {
+			case focusLog:
+				m.viewport.ScrollDown(1)
+				m.logFollow = m.viewport.AtBottom()
+			case focusRail:
+				m.movePack(1)
+			default:
+				m.historyDown()
 			}
-			if m.historyPos < len(m.history)-1 {
-				m.historyPos++
-				m.input.SetValue(m.history[m.historyPos])
-			} else {
-				m.historyPos = -1
-				m.input.SetValue("")
-			}
-			m.input.CursorEnd()
 			return m, nil
 
 		case "enter":
+			if m.focus == focusRail {
+				m.openInventoryFromRail()
+				return m, nil
+			}
+			if m.focus != focusInput {
+				return m, nil
+			}
 			line := strings.TrimSpace(m.input.Value())
 			if line == "" {
 				return m, nil
@@ -153,7 +255,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			m.history = append(m.history, line)
 			m.historyPos = -1
-			m.addLines(promptStyle.Render("❯ ") + line)
+			m.addLines(styles.Prompt.Render("❯ ") + line)
 			m.input.SetValue("")
 
 			if m.execute(line) {
@@ -164,24 +266,65 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-	case tea.MouseMsg:
+	case tea.MouseWheelMsg:
+		if m.overlay != overlayNone {
+			switch m.overlay {
+			case overlaySkillTree:
+				return m.updateSkillTree(msg)
+			case overlayPicker:
+				return m.updatePicker(msg)
+			case overlayMap:
+				return m.updateMapOverlay(msg)
+			default:
+				return m.updateInventory(msg)
+			}
+		}
+		if m.state.Encounter != nil {
+			return m.updateCombat(msg)
+		}
 		switch msg.Button {
-		case tea.MouseButtonWheelUp:
+		case tea.MouseWheelUp:
 			m.viewport.ScrollUp(wheelScrollLines)
+			m.logFollow = m.viewport.AtBottom()
 			return m, nil
-		case tea.MouseButtonWheelDown:
+		case tea.MouseWheelDown:
 			m.viewport.ScrollDown(wheelScrollLines)
+			m.logFollow = m.viewport.AtBottom()
+			return m, nil
+		default:
 			return m, nil
 		}
+
+	case tea.MouseClickMsg:
+		if m.overlay != overlayNone {
+			switch m.overlay {
+			case overlaySkillTree:
+				return m.updateSkillTree(msg)
+			case overlayPicker:
+				return m.updatePicker(msg)
+			case overlayMap:
+				return m.updateMapOverlay(msg)
+			default:
+				return m.updateInventory(msg)
+			}
+		}
+		if m.state.Encounter != nil {
+			return m.updateCombat(msg)
+		}
+		m.handleMouseClick(msg)
+		return m, nil
 	}
 
+	if m.focus != focusInput {
+		return m, nil
+	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	return m, cmd
 }
 
 func (m *model) execute(line string) bool {
-	parts := strings.Fields(line)
+	parts := ui.SplitArgs(line)
 	if len(parts) == 0 {
 		return false
 	}
@@ -191,7 +334,7 @@ func (m *model) execute(line string) bool {
 
 	switch cmd {
 	case "help", "?":
-		m.addLines(helpLines()...)
+		m.addLines(helpLines(m.dev, ui.NameArg(args))...)
 		return false
 
 	case "status":
@@ -204,28 +347,18 @@ func (m *model) execute(line string) bool {
 		return false
 
 	case "hunt":
-		extra := 0
-		if len(args) > 0 {
-			v, err := strconv.Atoi(args[0])
-			if err != nil {
-				m.addError("hunt expects an integer extra_sp")
-				return false
-			}
-			extra = v
+		extra, ok := m.intArg(args, 0, "hunt expects an integer extra_sp")
+		if !ok {
+			return false
 		}
 		events, err := engine.Hunt(m.state, extra, m.rng)
 		m.handle(events, err)
 		return false
 
 	case "rest":
-		sp := 1
-		if len(args) > 0 {
-			v, err := strconv.Atoi(args[0])
-			if err != nil {
-				m.addError("rest expects an integer sp amount")
-				return false
-			}
-			sp = v
+		sp, ok := m.intArg(args, 1, "rest expects an integer sp amount")
+		if !ok {
+			return false
 		}
 		events, err := engine.Rest(m.state, sp)
 		m.handle(events, err)
@@ -233,11 +366,208 @@ func (m *model) execute(line string) bool {
 
 	case "use":
 		if len(args) == 0 {
-			m.addError("usage: use <item_id>")
+			m.openPickerFor("use")
 			return false
 		}
-		events, err := engine.UseItem(m.state, args[0], m.rng)
+		events, err := engine.UseItem(m.state, ui.NameArg(args), m.rng)
 		m.handle(events, err)
+		return false
+
+	case "travel":
+		if len(args) == 0 {
+			m.openPickerFor("travel")
+			return false
+		}
+		var (
+			events engine.Events
+			err    error
+		)
+		if m.state.Expedition != nil {
+			events, err = engine.TravelNode(m.state, ui.NameArg(args), m.rng)
+		} else {
+			events, err = engine.Travel(m.state, ui.NameArg(args))
+		}
+		m.handle(events, err)
+		return false
+
+	case "shop":
+		if engine.ShopStock(m.state) == nil {
+			m.addLines(styles.Warn.Render("There is no shop here."))
+			return false
+		}
+		m.openPickerFor("buy")
+		return false
+
+	case "buy":
+		if len(args) == 0 {
+			m.openPickerFor("buy")
+			return false
+		}
+		events, err := engine.BuyItem(m.state, ui.NameArg(args))
+		m.handle(events, err)
+		return false
+
+	case "sell":
+		if len(args) == 0 {
+			m.openPickerFor("sell")
+			return false
+		}
+		events, err := engine.SellItem(m.state, ui.NameArg(args))
+		m.handle(events, err)
+		return false
+
+	case "inn":
+		events, err := engine.InnRest(m.state)
+		m.handle(events, err)
+		return false
+
+	case "equip":
+		if len(args) == 0 {
+			m.openPickerFor("equip")
+			return false
+		}
+		events, err := engine.EquipItem(m.state, ui.NameArg(args))
+		m.handle(events, err)
+		return false
+
+	case "unequip":
+		if len(args) == 0 {
+			m.openPickerFor("unequip")
+			return false
+		}
+		events, err := engine.UnequipItem(m.state, args[0])
+		m.handle(events, err)
+		return false
+
+	case "pack", "inventory", "i":
+		m.openInventory()
+		return false
+
+	case "map", "m":
+		m.openMapOverlay()
+		return false
+
+	case "skills", "skill", "k":
+		if m.state.Encounter != nil {
+			m.addLines(styles.Warn.Render("The tree is sealed during an encounter. Use the Skills action instead."))
+			return false
+		}
+		m.openSkillTree()
+		return false
+
+	case "unlock", "learn":
+		if len(args) == 0 {
+			m.addError("usage: unlock <skill_id>")
+			return false
+		}
+		events, err := engine.UnlockSkill(m.state, args[0])
+		m.handle(events, err)
+		return false
+
+	case "mastery":
+		if len(args) == 0 {
+			m.addError("usage: mastery <skill_id>")
+			return false
+		}
+		events, err := engine.UpgradeMastery(m.state, args[0])
+		m.handle(events, err)
+		return false
+
+	case "respec":
+		events, err := engine.RespecSkills(m.state)
+		m.handle(events, err)
+		return false
+
+	case "quest":
+		m.panel = panelQuest
+		m.addLines(styles.Dim.Render("Bounty shown in the side panel."))
+		return false
+
+	case "theme":
+		m.handleThemeCommand(args)
+		return false
+
+	case "arcana":
+		m.toggleDev()
+		return false
+
+	case "lock":
+		m.dev = false
+		m.panel = panelPack
+		m.addLines(styles.Dim.Render("The Arcane Console closes."))
+		return false
+
+	case "set":
+		if !m.requireDev() {
+			return false
+		}
+		if len(args) < 2 {
+			m.addError("usage: set <path> <value>")
+			return false
+		}
+		if err := engine.DevSet(m.state, args[0], strings.Join(args[1:], " ")); err != nil {
+			m.addError(err.Error())
+			return false
+		}
+		m.addLines(styles.Success.Render("Set " + args[0] + "."))
+		m.autoSave()
+		return false
+
+	case "grant":
+		if !m.requireDev() {
+			return false
+		}
+		if len(args) == 0 {
+			m.addError("usage: grant <item_id> [qty]")
+			return false
+		}
+		qty, ok := m.intArg(args[1:], 1, "grant expects an integer qty")
+		if !ok {
+			return false
+		}
+		events, err := engine.DevGrant(m.state, args[0], qty)
+		m.handle(events, err)
+		return false
+
+	case "spawn":
+		if !m.requireDev() {
+			return false
+		}
+		if len(args) == 0 {
+			m.addError("usage: spawn <enemy_id>")
+			return false
+		}
+		events, err := engine.DevSpawn(m.state, args[0], m.rng)
+		m.handle(events, err)
+		return false
+
+	case "heal":
+		if !m.requireDev() {
+			return false
+		}
+		m.handle(engine.DevHeal(m.state), nil)
+		return false
+
+	case "xp":
+		if !m.requireDev() {
+			return false
+		}
+		n, ok := m.intArg(args, 1, "xp expects an integer amount")
+		if !ok {
+			return false
+		}
+		m.handle(engine.DevXP(m.state, n), nil)
+		return false
+
+	case "gold":
+		if !m.requireDev() {
+			return false
+		}
+		n, ok := m.intArg(args, 1, "gold expects an integer amount")
+		if !ok {
+			return false
+		}
+		m.handle(engine.DevGold(m.state, n), nil)
 		return false
 
 	case "save":
@@ -245,20 +575,84 @@ func (m *model) execute(line string) bool {
 			m.addError("save failed: " + err.Error())
 			return false
 		}
-		m.addLines(successStyle.Render("Game saved."))
+		m.addLines(styles.Success.Render("Game saved."))
 		return false
 
 	case "exit", "quit":
 		if err := m.store.Save(m.state); err != nil {
 			m.addError("save failed on exit: " + err.Error())
 		} else {
-			m.addLines(successStyle.Render("Game saved. Goodbye."))
+			m.addLines(styles.Success.Render("Game saved. Goodbye."))
 		}
 		return true
 
 	default:
 		m.addError("unknown command. Type 'help'.")
 		return false
+	}
+}
+
+func (m *model) intArg(args []string, fallback int, message string) (int, bool) {
+	if len(args) == 0 {
+		return fallback, true
+	}
+	n, err := strconv.Atoi(args[0])
+	if err != nil {
+		m.addError(message)
+		return 0, false
+	}
+	return n, true
+}
+
+func (m *model) requireDev() bool {
+	if m.dev {
+		return true
+	}
+	m.addLines(styles.Warn.Render("The Arcane Console is sealed. Type 'arcana' first."))
+	return false
+}
+
+func (m *model) handleThemeCommand(args []string) {
+	name := ""
+	if len(args) > 0 {
+		name = args[0]
+	} else {
+		names := ThemeNames()
+		for i, n := range names {
+			if n == CurrentTheme() {
+				name = names[(i+1)%len(names)]
+				break
+			}
+		}
+	}
+	if name == "" {
+		name = "grimoire"
+	}
+	if err := SetTheme(name); err != nil {
+		m.addError(err.Error())
+		return
+	}
+	m.addLines(styles.Success.Render("Theme: " + CurrentTheme()))
+}
+
+func (m *model) toggleDev() {
+	if m.dev {
+		m.dev = false
+		m.panel = panelPack
+		m.addLines(styles.Dim.Render("The Arcane Console closes."))
+		return
+	}
+	m.dev = true
+	m.panel = panelArcana
+	m.addLines(styles.Success.Render("The sealed pages open. The Arcane Console is yours."))
+}
+
+func (m *model) autoSave() {
+	if m.store == nil {
+		return
+	}
+	if err := m.store.Save(m.state); err != nil {
+		m.addError("auto-save failed: " + err.Error())
 	}
 }
 
@@ -269,465 +663,237 @@ func (m *model) handle(events engine.Events, err error) {
 	}
 
 	if len(events) == 0 {
-		m.addLines(dimStyle.Render("No events."))
+		m.addLines(styles.Dim.Render("No events."))
 	}
 
 	for _, ev := range events {
-		m.addLines(formatEvent(ev))
+		m.addEvent(ev)
 	}
 
-	if saveErr := m.store.Save(m.state); saveErr != nil {
-		m.addError("auto-save failed: " + saveErr.Error())
+	if m.store != nil {
+		if saveErr := m.store.Save(m.state); saveErr != nil {
+			m.addError("auto-save failed: " + saveErr.Error())
+		}
 	}
 }
 
 func (m *model) addError(message string) {
-	m.addLines(errorStyle.Render("Error: " + message))
+	m.addEntry(LogEntry{Kind: LogError, Text: styles.Error.Render("Error: " + message)})
+}
+
+func (m *model) addEvent(e engine.Event) {
+	m.addEntry(LogEntry{Kind: eventKind(e), Text: formatEvent(e)})
 }
 
 func (m *model) addLines(lines ...string) {
-	m.logs = append(m.logs, lines...)
+	for _, line := range lines {
+		m.addEntry(LogEntry{Kind: LogSystem, Text: line})
+	}
+}
+
+func (m *model) addEntry(entry LogEntry) {
+	m.logs = append(m.logs, entry)
 	if len(m.logs) > 300 {
 		m.logs = m.logs[len(m.logs)-300:]
 	}
 	m.refreshViewportContent()
-	m.viewport.GotoBottom()
+	if m.logFollow {
+		m.viewport.GotoBottom()
+	}
+}
+
+func (m *model) visibleLogLines() []string {
+	out := make([]string, 0, len(m.logs))
+	for _, e := range m.logs {
+		if m.logFilter.matches(e.Kind) {
+			out = append(out, e.Text)
+		}
+	}
+	return out
 }
 
 func (m *model) refreshViewportContent() {
-	if m.viewport.Width <= 0 {
-		m.viewport.SetContent(strings.Join(m.logs, "\n"))
+	lines := m.visibleLogLines()
+	if m.viewport.Width() <= 0 {
+		m.viewport.SetContent(strings.Join(lines, "\n"))
 		return
 	}
-	m.viewport.SetContent(wrapLogLines(m.logs, m.viewport.Width))
+	m.viewport.SetContent(wrapLogLines(lines, m.viewport.Width()))
 }
 
-func (m *model) layout() {
-	if m.width == 0 || m.height == 0 {
-		return
-	}
-	availWidth, availHeight := renderArea(m.width, m.height)
-	if availWidth < minContentWidth {
-		m.viewport.Width = 1
-		m.viewport.Height = 1
-		m.refreshViewportContent()
-		return
-	}
-
-	leftOuter, _ := splitColumnOuterWidths(availWidth)
-
-	hud := renderHUDPanel(m.state, leftOuter)
-	hudHeight := lipgloss.Height(hud)
-
-	inputLineWidth := max(1, leftOuter-inputPanelStyle.GetHorizontalFrameSize())
-	m.input.Width = max(1, inputLineWidth-2)
-	inputPanel := renderInputPanel(leftOuter, m.input.Value())
-	inputHeight := lipgloss.Height(inputPanel)
-	footerHeight := lipgloss.Height(renderFooter(availWidth))
-	titleHeight := lipgloss.Height(titleStyle.Render(eventLogTitle))
-	logFrameHeight := logPanelStyle.GetVerticalFrameSize()
-
-	logOuterHeight := availHeight - hudHeight - inputHeight - footerHeight
-	logInnerHeight := logOuterHeight - logFrameHeight - titleHeight
-	if logInnerHeight < 1 {
-		logInnerHeight = 1
-	}
-
-	innerLogWidth := max(1, leftOuter-logPanelStyle.GetHorizontalFrameSize())
-	viewportWidth := innerLogWidth
-
-	m.viewport.Width = viewportWidth
-	m.viewport.Height = logInnerHeight
+func (m *model) cycleLogFilter() {
+	m.logFilter = (m.logFilter + 1) % logFilterCount
+	m.logFollow = true
 	m.refreshViewportContent()
 	m.viewport.GotoBottom()
 }
 
-func (m model) View() string {
-	if m.quitting {
-		return ""
+func (m model) logTitle() string {
+	title := eventLogTitle + " · " + logFilterNames[m.logFilter]
+	if !m.logFollow {
+		title += " · paused ↓"
 	}
-
-	if m.width == 0 || m.height == 0 {
-		return "Loading..."
-	}
-	availWidth, availHeight := renderArea(m.width, m.height)
-
-	checkWidth := max(minContentWidth, availWidth)
-	checkLeftOuter, _ := splitColumnOuterWidths(checkWidth)
-	checkInputLineWidth := max(1, checkLeftOuter-inputPanelStyle.GetHorizontalFrameSize())
-	m.input.Width = max(1, checkInputLineWidth-2)
-
-	requiredHeight := m.minRenderableHeight(checkWidth)
-	requiredTermWidth := m.width
-	requiredTermHeight := m.height
-	if availWidth < minContentWidth {
-		requiredTermWidth = minTerminalWidth
-	}
-	if availHeight < requiredHeight {
-		requiredTermHeight = requiredHeight + outerMarginTop + outerMarginBottom
-	}
-	if availWidth < minContentWidth || availHeight < requiredHeight {
-		warning := resizeMessage(m.width, m.height, requiredTermWidth, requiredTermHeight)
-		return renderResizeWarning(m.width, warning)
-	}
-
-	leftOuter, rightOuter := splitColumnOuterWidths(availWidth)
-	inputLineWidth := max(1, leftOuter-inputPanelStyle.GetHorizontalFrameSize())
-	m.input.Width = max(1, inputLineWidth-2)
-
-	hud := renderHUDPanel(m.state, leftOuter)
-
-	logTitle := titleStyle.Render(eventLogTitle)
-	logPaneContentWidth := max(1, leftOuter-logPanelStyle.GetHorizontalFrameSize())
-	logPane := logPanelStyle.Width(logPaneContentWidth).Render(logTitle + "\n" + m.viewport.View())
-
-	footer := renderFooter(availWidth)
-	input := renderInputPanel(leftOuter, m.input.Value())
-
-	leftColumn := lipgloss.JoinVertical(lipgloss.Left, hud, logPane, input)
-	rightPanel := renderInventoryPanel(
-		m.state,
-		rightOuter,
-		max(1, lipgloss.Height(leftColumn)-inventoryPanelStyle.GetVerticalFrameSize()),
-	)
-	mainRow := lipgloss.JoinHorizontal(lipgloss.Top, leftColumn, strings.Repeat(" ", columnGapCols), rightPanel)
-	body := lipgloss.JoinVertical(lipgloss.Left, mainRow, footer)
-	return outerFrameStyle.Render(body)
+	return styles.Title.Render(title)
 }
 
-func (m model) minRenderableHeight(width int) int {
-	leftOuter, _ := splitColumnOuterWidths(width)
-	hudHeight := lipgloss.Height(renderHUDPanel(m.state, leftOuter))
-	inputHeight := lipgloss.Height(renderInputPanel(leftOuter, m.input.Value()))
-	footerHeight := lipgloss.Height(renderFooter(width))
-	minLogOuter := logPanelStyle.GetVerticalFrameSize() + lipgloss.Height(titleStyle.Render(eventLogTitle)) + 1
-	return hudHeight + inputHeight + footerHeight + minLogOuter
+func (m *model) setFocus(f focusArea) {
+	m.focus = f
+	if f == focusInput {
+		m.input.Focus()
+	} else {
+		m.input.Blur()
+	}
 }
 
-func splitColumnOuterWidths(totalWidth int) (int, int) {
-	gap := columnGapCols
-	right := totalWidth / 3
-	minRight := inventoryPanelStyle.GetHorizontalFrameSize() + 18
-	minLeft := max(
-		sidePanelStyle.GetHorizontalFrameSize()+24,
-		max(
-			logPanelStyle.GetHorizontalFrameSize()+24,
-			inputPanelStyle.GetHorizontalFrameSize()+24,
-		),
-	)
-
-	if right < minRight {
-		right = minRight
+func (m model) focusTargets() []focusArea {
+	if m.width > 0 && m.height > 0 {
+		availW, _ := renderArea(m.width, m.height)
+		_, _, _, wide := m.columns(availW)
+		if !wide && availW < 80 {
+			return []focusArea{focusInput, focusLog}
+		}
 	}
-	if right > 36 {
-		right = 36
+	if m.panel == panelPack {
+		return []focusArea{focusInput, focusLog, focusRail}
 	}
-	if right > totalWidth-gap {
-		right = max(minRight, totalWidth-gap)
-	}
-
-	left := totalWidth - right - gap
-	if left < minLeft {
-		left = minLeft
-		right = max(minRight, totalWidth-left-gap)
-	}
-	if left+right+gap > totalWidth {
-		right = max(minRight, totalWidth-left-gap)
-	}
-	if right < 1 {
-		right = 1
-	}
-	if left < 1 {
-		left = 1
-	}
-
-	return left, right
+	return []focusArea{focusInput, focusLog}
 }
 
-func resizeMessage(currentWidth, currentHeight, requiredWidth, requiredHeight int) string {
-	return fmt.Sprintf(
-		"Terminal too small. Current: %dx%d. Required: at least %dx%d.",
-		currentWidth,
-		currentHeight,
-		requiredWidth,
-		requiredHeight,
-	)
-}
-
-func renderResizeWarning(termWidth int, message string) string {
-	availWidth := max(1, termWidth-outerMarginLeft-outerMarginRight)
-	wrapped := lipgloss.NewStyle().Width(availWidth).Render(message)
-	return outerFrameStyle.Render(warnStyle.Render(wrapped))
-}
-
-func renderArea(termWidth, termHeight int) (int, int) {
-	availWidth := max(1, termWidth-outerMarginLeft-outerMarginRight)
-	availHeight := max(1, termHeight-outerMarginTop-outerMarginBottom)
-	return availWidth, availHeight
-}
-
-func renderHUDPanel(state *engine.State, outerWidth int) string {
-	p := state.Player
-	need := engine.XPToNext(p.Level)
-
-	lines := []string{
-		titleStyle.Render(fmt.Sprintf("%s (%s)", p.Name, p.Class)),
-		dimStyle.Render(state.Meta.Location),
-		"",
-		fmt.Sprintf("Level %d", p.Level),
-		fmt.Sprintf("HP %d/%d %s", p.HP, p.MaxHP, ratioBar(p.HP, p.MaxHP, 18)),
-		fmt.Sprintf("SP %d %s", p.SP, simpleBar(min(p.SP, 12), 12, 12)),
-		fmt.Sprintf("XP %d/%d %s", p.XP, need, ratioBar(p.XP, need, 18)),
-		fmt.Sprintf("Gold %d", p.Gold),
-		fmt.Sprintf("Commands %d", state.Meta.CommandCount),
+func (m *model) cycleFocus(delta int) {
+	targets := m.focusTargets()
+	if len(targets) == 0 {
+		return
 	}
-	contentWidth := max(1, outerWidth-sidePanelStyle.GetHorizontalFrameSize())
-	return sidePanelStyle.Width(contentWidth).Render(strings.Join(lines, "\n"))
-}
-
-func renderInventoryPanel(state *engine.State, outerWidth, contentHeight int) string {
-	lines := []string{titleStyle.Render("Inventory"), ""}
-	contentWidth := max(1, outerWidth-inventoryPanelStyle.GetHorizontalFrameSize())
-	if len(state.Player.Inventory) == 0 {
-		lines = append(lines, dimStyle.Render("(empty)"))
-		return inventoryPanelStyle.Width(contentWidth).Height(max(1, contentHeight)).Render(strings.Join(lines, "\n"))
-	}
-
-	keys := make([]string, 0, len(state.Player.Inventory))
-	for k := range state.Player.Inventory {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		count := state.Player.Inventory[k]
-		itemName := itemDisplayName(k)
-		lines = append(lines, fmt.Sprintf("• %s x%d", itemName, count))
-	}
-
-	return inventoryPanelStyle.Width(contentWidth).Height(max(1, contentHeight)).Render(strings.Join(lines, "\n"))
-}
-
-func renderInputPanel(outerWidth int, inputValue string) string {
-	contentWidth := max(1, outerWidth-inputPanelStyle.GetHorizontalFrameSize())
-	lineWidth := max(1, contentWidth-2)
-	promptPrefix := "❯ "
-	prefixWidth := lipgloss.Width(promptPrefix)
-	cleanValue := strings.ReplaceAll(strings.ReplaceAll(inputValue, "\n", " "), "\r", " ")
-	inputTextWidth := max(1, lineWidth-prefixWidth)
-	inputText := truncateText(cleanValue, inputTextWidth)
-	inputLine := promptStyle.Render(promptPrefix) + inputText
-	if strings.TrimSpace(cleanValue) == "" {
-		inputLine = promptStyle.Render(promptPrefix) + dimStyle.Render(truncateText(promptPlaceholder, inputTextWidth))
-	}
-	hint1 := dimStyle.Render(truncateText(promptExampleLine1, lineWidth))
-	hint2 := dimStyle.Render(truncateText(promptExampleLine2, lineWidth))
-	panelBody := strings.Join([]string{inputLine, hint1, hint2}, "\n")
-	return inputPanelStyle.Width(contentWidth).Height(promptContentHeight).Render(panelBody)
-}
-
-func renderFooter(width int) string {
-	if width <= 0 {
-		return ""
-	}
-	return footerStyle.Width(width).Render(truncateText(footerHint, width))
-}
-
-func truncateText(s string, maxWidth int) string {
-	if maxWidth <= 0 {
-		return ""
-	}
-	if lipgloss.Width(s) <= maxWidth {
-		return s
-	}
-	if maxWidth <= 1 {
-		return "…"
-	}
-
-	limit := maxWidth - lipgloss.Width("…")
-	prefix := ""
-	for _, r := range s {
-		next := prefix + string(r)
-		if lipgloss.Width(next) > limit {
+	idx := 0
+	for i, target := range targets {
+		if target == m.focus {
+			idx = i
 			break
 		}
-		prefix = next
 	}
-	return prefix + "…"
+	idx = (idx + delta + len(targets)) % len(targets)
+	m.setFocus(targets[idx])
 }
 
-func wrapLogLines(lines []string, width int) string {
-	if width <= 0 {
-		return strings.Join(lines, "\n")
+func (m *model) historyUp() {
+	if len(m.history) == 0 {
+		return
 	}
-
-	wrapStyle := lipgloss.NewStyle().Width(width)
-	out := make([]string, 0, len(lines)*2)
-	for _, line := range lines {
-		wrapped := wrapStyle.Render(line)
-		out = append(out, strings.Split(wrapped, "\n")...)
+	if m.historyPos < 0 {
+		m.historyPos = len(m.history) - 1
+	} else if m.historyPos > 0 {
+		m.historyPos--
 	}
-
-	return strings.Join(out, "\n")
+	m.input.SetValue(m.history[m.historyPos])
+	m.input.CursorEnd()
 }
 
-func helpLines() []string {
-	return []string{
-		titleStyle.Render(commandsTitle),
-		"  help                Show this help",
-		"  status              Show current HUD",
-		"  explore             Explore once",
-		"  hunt [extra_sp]     Hunt with optional SP stake",
-		"  rest [sp]           Convert SP to HP (default 1)",
-		"  use <item_id>       Use item, e.g. healing_potion",
-		"  save                Save game",
-		"  exit | quit         Save and exit",
+func (m *model) historyDown() {
+	if len(m.history) == 0 || m.historyPos < 0 {
+		return
+	}
+	if m.historyPos < len(m.history)-1 {
+		m.historyPos++
+		m.input.SetValue(m.history[m.historyPos])
+	} else {
+		m.historyPos = -1
+		m.input.SetValue("")
+	}
+	m.input.CursorEnd()
+}
+
+func (m model) packItemIDs() []string {
+	ids := make([]string, 0, len(m.state.Player.Inventory))
+	for id := range m.state.Player.Inventory {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (m *model) movePack(delta int) {
+	ids := m.packItemIDs()
+	if len(ids) == 0 {
+		m.packCursor, m.packOffset = 0, 0
+		return
+	}
+	m.packCursor = min(max(m.packCursor+delta, 0), len(ids)-1)
+	rows := max(1, m.packRows)
+	if m.packCursor < m.packOffset {
+		m.packOffset = m.packCursor
+	}
+	if m.packCursor >= m.packOffset+rows {
+		m.packOffset = m.packCursor - rows + 1
 	}
 }
 
-func formatEvent(e engine.Event) string {
-	switch ev := e.(type) {
-	case engine.ExplorationResult:
-		switch ev.Kind {
-		case "treasure":
-			return successStyle.Render("You uncover a hidden treasure cache.")
-		case "item":
-			return infoStyle.Render("You find a useful item.")
-		case "gold":
-			return infoStyle.Render("You discover scattered gold.")
-		default:
-			return dimStyle.Render("The path yields nothing this time.")
+func (m *model) openInventoryFromRail() {
+	ids := m.packItemIDs()
+	m.openInventory()
+	if len(ids) == 0 {
+		return
+	}
+	id := ids[min(m.packCursor, len(ids)-1)]
+	m.inventory.focusItem(m.state, id)
+	rows := m.inventoryBodyHeight()
+	if m.inventory.cursor >= rows {
+		m.inventory.offset = m.inventory.cursor - rows + 1
+	}
+}
+
+func (m *model) handleMouseClick(msg tea.MouseClickMsg) {
+	if msg.Button != tea.MouseLeft {
+		return
+	}
+	if m.width == 0 || m.height == 0 {
+		return
+	}
+
+	availW, availH := renderArea(m.width, m.height)
+	leftOuter, centerOuter, _, wide := m.columns(availW)
+	compact := !wide && availW < 80
+
+	railStart := outerMarginLeft + leftOuter
+	inputLeft := outerMarginLeft
+	inputWidth := leftOuter
+	switch {
+	case wide:
+		railStart = outerMarginLeft + leftOuter + wideGapCols + centerOuter + wideGapCols
+		inputLeft = outerMarginLeft + leftOuter + wideGapCols
+		inputWidth = centerOuter
+	case compact:
+		inputWidth = availW
+	}
+
+	if !compact && msg.X >= railStart {
+		if m.panel != panelPack {
+			return
 		}
-	case engine.EncounterStarted:
-		return warnStyle.Render("Encounter: " + prettyID(ev.EnemyID))
-	case engine.DamageDealt:
-		if ev.Target == "player" {
-			return errorStyle.Render(fmt.Sprintf("You take %d damage (%d HP left)", ev.Amount, ev.HPLeft))
+		m.setFocus(focusRail)
+		top := outerMarginTop + 1 + 5 // border + pack header lines
+		ids := m.packItemIDs()
+		index := m.packOffset + (msg.Y - top)
+		if index < 0 || index >= len(ids) {
+			return
 		}
-		return successStyle.Render(fmt.Sprintf("You deal %d damage (%d enemy HP left)", ev.Amount, ev.HPLeft))
-	case engine.EnemyDefeated:
-		return successStyle.Render(fmt.Sprintf("Defeated %s • +%d XP • +%d gold", prettyID(ev.EnemyID), ev.XP, ev.Gold))
-	case engine.PlayerDefeated:
-		return errorStyle.Render("You were defeated.")
-	case engine.XPGained:
-		return infoStyle.Render(fmt.Sprintf("+%d XP", ev.Amount))
-	case engine.LevelUp:
-		return successStyle.Bold(true).Render(fmt.Sprintf("Level up! Now level %d (Max HP %d)", ev.NewLevel, ev.NewMaxHP))
-	case engine.ItemAdded:
-		return infoStyle.Render(fmt.Sprintf("Obtained %s x%d", itemDisplayName(ev.ItemID), ev.Count))
-	case engine.ItemRemoved:
-		return dimStyle.Render(fmt.Sprintf("Used %s x%d", itemDisplayName(ev.ItemID), ev.Count))
-	case engine.GoldGained:
-		return successStyle.Render(fmt.Sprintf("+%d gold", ev.Amount))
-	case engine.SPSpent:
-		return dimStyle.Render(fmt.Sprintf("Spent %d SP", ev.Amount))
-	case engine.HPRestored:
-		return successStyle.Render(fmt.Sprintf("Restored %d HP", ev.Amount))
-	default:
-		return dimStyle.Render("Event: " + e.EventType())
-	}
-}
-
-func itemDisplayName(itemID string) string {
-	if it, ok := engine.Items[engine.NormalizeItemID(itemID)]; ok {
-		return it.Name
-	}
-	return prettyID(itemID)
-}
-
-func prettyID(id string) string {
-	parts := strings.Fields(strings.ReplaceAll(id, "_", " "))
-	for i, part := range parts {
-		runes := []rune(strings.ToLower(part))
-		if len(runes) == 0 {
-			continue
+		if m.packLastClick == index {
+			m.packCursor = index
+			m.openInventoryFromRail()
+			m.packLastClick = -1
+			return
 		}
-		runes[0] = unicode.ToUpper(runes[0])
-		parts[i] = string(runes)
+		m.packCursor = index
+		m.packLastClick = index
+		return
 	}
-	return strings.Join(parts, " ")
+
+	footerH := lipgloss.Height(renderFooter(availW))
+	inputH := lipgloss.Height(renderInputPanel(inputWidth, m.input.Value(), false))
+	if msg.Y >= availH-footerH-inputH && msg.X >= inputLeft {
+		m.setFocus(focusInput)
+		return
+	}
+	if msg.X >= inputLeft {
+		m.setFocus(focusLog)
+	}
 }
-
-func simpleBar(cur, maxV, width int) string {
-	if maxV <= 0 {
-		return "[" + strings.Repeat(" ", width) + "]"
-	}
-	filled := cur * width / maxV
-	if filled < 0 {
-		filled = 0
-	}
-	if filled > width {
-		filled = width
-	}
-	return "[" + strings.Repeat("●", filled) + strings.Repeat(" ", width-filled) + "]"
-}
-
-func ratioBar(cur, maxV, width int) string {
-	if maxV <= 0 {
-		return "[" + strings.Repeat(" ", width) + "]"
-	}
-	filled := cur * width / maxV
-	if filled < 0 {
-		filled = 0
-	}
-	if filled > width {
-		filled = width
-	}
-	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", width-filled) + "]"
-}
-
-var (
-	titleStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14"))
-	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	errorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
-	warnStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("11"))
-	successStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
-	infoStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
-	promptStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("14")).Bold(true)
-
-	sidePanelStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("8")).
-			Padding(0, 1)
-
-	logPanelStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("8")).
-			Padding(0, 1)
-
-	inventoryPanelStyle = lipgloss.NewStyle().
-				Border(lipgloss.RoundedBorder()).
-				BorderForeground(lipgloss.Color("8")).
-				Padding(0)
-
-	inputPanelStyle = lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color("8")).
-			Padding(0, 1)
-
-	footerStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-
-	outerFrameStyle = lipgloss.NewStyle().
-			Margin(outerMarginTop, outerMarginRight, outerMarginBottom, outerMarginLeft)
-)
-
-const (
-	minTerminalWidth = 60
-	minContentWidth  = minTerminalWidth - outerMarginLeft - outerMarginRight
-	columnGapCols    = 0
-
-	outerMarginTop    = 0
-	outerMarginRight  = 0
-	outerMarginBottom = 0
-	outerMarginLeft   = 1
-
-	promptPlaceholder   = "Type: help, explore, hunt 2, rest 1, use healing_potion, save"
-	welcomeLine         = "Welcome to Grimoire."
-	introLine           = "Enter 'help' for commands."
-	eventLogTitle       = "Event Log"
-	commandsTitle       = "Commands"
-	footerHint          = "Enter: run  •  ↑/↓: history  •  PgUp/PgDn/Home/End | Wheel/Ctrl+J/K: log | line scroll  •  Ctrl+C: save & quit"
-	promptExampleLine1  = "Example: help | explore | hunt 2 | rest 1"
-	promptExampleLine2  = "Use: use healing_potion | save | exit"
-	promptContentHeight = 3
-	wheelScrollLines    = 1
-)

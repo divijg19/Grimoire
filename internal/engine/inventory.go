@@ -58,7 +58,12 @@ func HasItem(p *Player, itemID string, qty int) bool {
 
 // NormalizeItemID converts user/save/catalog IDs to a canonical lower_snake_case key.
 func NormalizeItemID(itemID string) string {
-	parts := strings.Fields(strings.ToLower(strings.ReplaceAll(itemID, "-", " ")))
+	return NormalizeID(itemID)
+}
+
+// NormalizeID converts a user-facing identifier to a canonical lower_snake_case key.
+func NormalizeID(raw string) string {
+	parts := strings.Fields(strings.ToLower(strings.ReplaceAll(strings.TrimSpace(raw), "-", " ")))
 	if len(parts) == 0 {
 		return ""
 	}

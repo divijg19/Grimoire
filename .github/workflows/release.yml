@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    if: "!github.event.deleted"
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check tag and existing release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a release tag like v1.2.3; got $TAG" >&2
+            exit 1
+          fi
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
+          release="$(jq -cs --arg tag "$TAG" 'map(.[]) | map(select(.tag_name == $tag)) | sort_by(.draft, .id) | first // empty' <<< "$releases")"
+          if [[ -n "$release" && "$(jq -r .draft <<< "$release")" == false ]]; then
+            echo "Release $TAG is already published."
+            echo 'published=true' >> "$GITHUB_OUTPUT"
+          elif [[ -n "$release" ]]; then
+            jq -r '"draft_id=\(.id)"' <<< "$release" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v8
+        if: steps.release.outputs.published != 'true'
+        with:
+          pattern: grimoire-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify and checksum release files
+        if: steps.release.outputs.published != 'true'
+        working-directory: dist
+        run: |
+          assets=(
+            grimoire-linux-amd64 grimoire-linux-arm64
+            grimoire-darwin-amd64 grimoire-darwin-arm64
+            grimoire-windows-amd64.exe
+          )
+          mkdir ../release
+          for asset in "${assets[@]}"; do
+            test -s "$asset"
+            mv "$asset" ../release/
+          done
+          cd ../release
+          sha256sum "${assets[@]}" > checksums.txt
+
+      - name: Check existing draft assets
+        if: steps.release.outputs.draft_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ steps.release.outputs.draft_id }}
+        run: |
+          assets="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID/assets?per_page=100" \
+            --jq '.[] | [.name, .digest] | @tsv')"
+          while IFS=$'\t' read -r name digest; do
+            [[ -n "$name" ]] || continue
+            path="release/$name"
+            if [[ "$name" == */* || ! -f "$path" ]]; then
+              echo "Unexpected draft asset: $name" >&2
+              exit 1
+            fi
+            checksum="$(sha256sum -- "$path")"
+            if [[ "$digest" != "sha256:${checksum%% *}" ]]; then
+              echo "Draft asset $name differs from this run; inspect the draft before retrying." >&2
+              exit 1
+            fi
+          done <<< "$assets"
+
+      - uses: softprops/action-gh-release@v3
+        if: steps.release.outputs.published != 'true'
+        with:
+          tag_name: ${{ env.TAG }}
+          generate_release_notes: ${{ steps.release.outputs.draft_id == '' }}
+          overwrite_files: false
+          fail_on_unmatched_files: true
+          files: |
+            release/grimoire-*
+            release/checksums.txt

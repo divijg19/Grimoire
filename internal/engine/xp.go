@@ -39,12 +39,17 @@ func GrantXP(state *State, amount int) Events {
 		state.Player.XP -= need
 		state.Player.Level++
 
-		// Increase max HP
+		// Increase max HP and SP capacity.
 		state.Player.MaxHP += 10
+		state.Player.MaxSP += MaxSPPerLevel
+		state.Player.SP = min(state.Player.MaxSP, state.Player.SP+MaxSPPerLevel)
 
 		// Heal some HP on level-up (matches Python semantics)
 		state.Player.HP += 10
 		state.Player.ClampHP()
+
+		state.Player.SkillPoints++
+		events = append(events, SkillPointGained{Amount: 1})
 
 		events = append(events, LevelUp{
 			NewLevel: state.Player.Level,
