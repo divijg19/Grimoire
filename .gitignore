@@ -1,4 +1,5 @@
-grimoire
+/grimoire
+/grimoire.exe
 grimoire.json
 .env
 *.lock

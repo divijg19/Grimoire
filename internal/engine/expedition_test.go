@@ -5,6 +5,22 @@ import (
 	"testing"
 )
 
+func TestNormalizeExpedition_DropsOversizedSave(t *testing.T) {
+	state := DefaultState()
+	state.Expedition = GenerateExpedition(&lcg{s: 1}, 10)
+	if rows := ExpeditionMap(state.Expedition); len(rows) != state.Expedition.Height {
+		t.Fatal("largest generated map could not be rendered")
+	}
+	state.Expedition.Width++
+	if rows := ExpeditionMap(state.Expedition); rows != nil {
+		t.Fatal("oversized map was rendered")
+	}
+	state.NormalizeExpedition()
+	if state.Expedition != nil {
+		t.Fatal("oversized map survived save normalization")
+	}
+}
+
 func TestGenerateExpedition_DeterministicAndConnected(t *testing.T) {
 	a := GenerateExpedition(&lcg{s: 42}, 3)
 	b := GenerateExpedition(&lcg{s: 42}, 3)

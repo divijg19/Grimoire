@@ -99,7 +99,8 @@ jobs:
             goarch: amd64
             ext: .exe
     env:
-      ASSET: grimoire-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+      ASSET_TAG: ${{ inputs.release_tag || 'v0.0.0' }}
+      ASSET: grimoire_${{ inputs.release_tag || 'v0.0.0' }}_${{ matrix.goos }}_${{ matrix.goarch }}${{ matrix.ext }}
       VERSION: ${{ inputs.release_tag || 'dev' }}
     steps:
       - *checkout
@@ -123,17 +124,30 @@ jobs:
           cp "dist/$ASSET" "$tmp/"
           (cd "$tmp" && sha256sum "$ASSET" > checksums.txt)
           export GRIMOIRE_BASE_URL="file://$tmp"
-          ./install.sh --dir "$tmp/bin with spaces"
+          INSTALL_DIR='' XDG_BIN_HOME="$tmp/bin with spaces" ./install.sh --version "$ASSET_TAG"
           installed="$tmp/bin with spaces/grimoire"
           test "$("$installed" --version)" = "grimoire $VERSION"
           printf 'tampered' >> "$tmp/$ASSET"
-          if ./install.sh --dir "$tmp/bin with spaces" > "$tmp/install.log" 2>&1; then
+          if ./install.sh --version "$ASSET_TAG" --dir "$tmp/bin with spaces" > "$tmp/install.log" 2>&1; then
             echo "Tampered artifact was accepted" >&2
             exit 1
           fi
           cat "$tmp/install.log"
           grep -Fq 'Checksum mismatch' "$tmp/install.log"
           cmp "dist/$ASSET" "$installed"
+
+          legacy_asset=grimoire-linux-amd64
+          cp "dist/$ASSET" "$tmp/$legacy_asset"
+          (cd "$tmp" && sha256sum "$legacy_asset" > checksums.txt)
+          HOME="$tmp/home" INSTALL_DIR='' XDG_BIN_HOME='' ./install.sh --version v0.2.0
+          cmp "dist/$ASSET" "$tmp/home/.local/bin/grimoire"
+
+          ln -s /usr "$tmp/system"
+          if ./install.sh --dir "$tmp/system/local/bin" > "$tmp/install.log" 2>&1; then
+            echo "A system install directory was accepted" >&2
+            exit 1
+          fi
+          grep -Fq 'under /usr' "$tmp/install.log"
 
       - uses: actions/upload-artifact@v7
         if: inputs.release_tag != ''

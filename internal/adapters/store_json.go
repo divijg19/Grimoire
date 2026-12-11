@@ -72,7 +72,10 @@ func (s *JSONStore) Load() (*engine.State, error) {
 
 	var state engine.State
 	if err := json.Unmarshal(data, &state); err != nil {
-		backup := s.uniqueBackupPath()
+		backup, backupErr := s.uniqueBackupPath()
+		if backupErr != nil {
+			return nil, fmt.Errorf("corrupt save and backup failed: %w", backupErr)
+		}
 		if renameErr := os.Rename(s.Path, backup); renameErr != nil {
 			return nil, fmt.Errorf("corrupt save and backup failed: %w", err)
 		}
@@ -152,13 +155,17 @@ func (s *JSONStore) Save(state *engine.State) error {
 }
 
 // uniqueBackupPath returns a timestamped backup path that does not exist yet.
-func (s *JSONStore) uniqueBackupPath() string {
+func (s *JSONStore) uniqueBackupPath() (string, error) {
 	stamp := time.Now().UTC().Format("20060102_150405")
 	base := s.Path + ".corrupt." + stamp
 	candidate := base
 	for i := 1; ; i++ {
-		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-			return candidate
+		_, err := os.Lstat(candidate)
+		if errors.Is(err, os.ErrNotExist) {
+			return candidate, nil
+		}
+		if err != nil {
+			return "", err
 		}
 		candidate = fmt.Sprintf("%s.%d", base, i)
 	}

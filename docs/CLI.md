@@ -157,6 +157,9 @@ drawing an unreadable layout.
 `--cli` reads commands from stdin until EOF, `exit`, or `quit`. Every mutating
 command auto-saves; EOF saves and exits.
 
+One-shot commands use the shell's argument quoting and return a nonzero exit
+status on command or save errors.
+
 ## Menus
 
 Omitting the argument opens a picker where one exists:

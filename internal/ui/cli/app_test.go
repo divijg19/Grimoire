@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 type memStore struct {
 	state *engine.State
 	saves int
+	err   error
 }
 
 func (s *memStore) Load() (*engine.State, error) { return s.state, nil }
@@ -18,7 +20,7 @@ func (s *memStore) Load() (*engine.State, error) { return s.state, nil }
 func (s *memStore) Save(state *engine.State) error {
 	s.state = state
 	s.saves++
-	return nil
+	return s.err
 }
 
 type fixedRNG struct{}
@@ -104,7 +106,7 @@ func TestDispatch_UnknownCommand(t *testing.T) {
 	if quit := app.dispatch("nope"); quit {
 		t.Fatalf("unknown command should not quit")
 	}
-	if !strings.Contains(out.String(), "Unknown command") {
+	if !strings.Contains(out.String(), "unknown command") {
 		t.Fatalf("missing unknown-command message")
 	}
 }
@@ -164,9 +166,40 @@ func TestNewApp_BindsStreams(t *testing.T) {
 
 func TestRunOnce_ExecutesSingleCommand(t *testing.T) {
 	app, _, out := newTestApp(t)
-	app.RunOnce([]string{"quest"})
+	if err := app.RunOnce([]string{"quest"}); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(out.String(), "Bounty") {
 		t.Fatalf("RunOnce produced no bounty output: %q", out.String())
+	}
+}
+
+func TestRunOnce_PreservesArguments(t *testing.T) {
+	app, _, _ := newTestApp(t)
+	app.dev = true
+	name := `O'Brien \ the Bold`
+	if err := app.RunOnce([]string{"set", "player.name", name}); err != nil {
+		t.Fatal(err)
+	}
+	if app.state.Player.Name != name {
+		t.Fatalf("player name = %q, want %q", app.state.Player.Name, name)
+	}
+}
+
+func TestRunOnce_ReportsErrors(t *testing.T) {
+	app, store, _ := newTestApp(t)
+	if err := app.RunOnce([]string{"nope"}); err == nil {
+		t.Fatal("unknown command succeeded")
+	}
+	if err := app.RunOnce([]string{"hunt", "abc"}); err == nil {
+		t.Fatal("invalid hunt succeeded")
+	}
+	if err := app.RunOnce([]string{"attack"}); err == nil {
+		t.Fatal("attack outside combat succeeded")
+	}
+	store.err = errors.New("disk unavailable")
+	if err := app.RunOnce([]string{"explore"}); !errors.Is(err, store.err) {
+		t.Fatalf("explore error = %v, want save failure", err)
 	}
 }
 

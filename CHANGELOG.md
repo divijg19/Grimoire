@@ -3,6 +3,19 @@
 All notable changes are recorded here. Version numbers are milestones, not
 stability promises.
 
+## v0.2.1
+
+- Standardized release binaries as `grimoire_<tag>_<os>_<arch>`, with `.exe`
+  on Windows. The installer still supports older release filenames.
+- The installer defaults to `$HOME/.local/bin`, supports `XDG_BIN_HOME`, and
+  rejects destinations under `/usr`.
+- Added the MIT License.
+- One-shot CLI commands preserve shell arguments and report command and
+  save failures with a nonzero exit status.
+- Fixed corrupt-save backup error handling, rejected oversized saved maps,
+  and restricted map clicks to the visible grid.
+- Corrected the exploration benchmark so existing encounters cannot skew it.
+
 ## v0.2.0
 
 A consolidated pre-1.0 release covering the former v0.1.6, v0.1.7 and pre-v1.0

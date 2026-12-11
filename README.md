@@ -5,10 +5,6 @@ local-first persistence engine. Play the full-screen TUI or the line-based CLI,
 fight tactical encounters, explore procedurally generated expedition maps,
 grow a skill tree, and keep your world in a human-editable JSON save.
 
-- Brand: `Grimoire`
-- CLI invocation: `grimoire`
-- Release line: `v0.2.0` — a version milestone, **not** a stability promise
-
 ## Install
 
 ```sh
@@ -16,8 +12,8 @@ curl -fsSL https://raw.githubusercontent.com/divijg19/Grimoire/main/install.sh |
 ```
 *<sub>View [install.sh](install.sh) to inspect</sub>*
 
-The installer verifies the release checksum and supports `--version`, `--dir`,
-`--bin`, and `--no-verify`. See [docs/INSTALL.md](docs/INSTALL.md).
+The installer verifies the release checksum and installs into `~/.local/bin`
+by default. See [docs/INSTALL.md](docs/INSTALL.md) for overrides.
 
 ## Quickstart
 
@@ -57,5 +53,4 @@ refactored into Go to exercise a clean-architecture, typed, local-first design.
 
 ## License
 
-No license is included by default. If you intend to reuse or distribute this
-project, add a `LICENSE` file with your preferred terms.
+Grimoire is licensed under the [MIT License](LICENSE).

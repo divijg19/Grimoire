@@ -113,6 +113,28 @@ func TestJSONStoreLoad_ListInventoryIsNotShimmed(t *testing.T) {
 	}
 }
 
+func TestJSONStoreLoad_LeavesCorruptSaveWhenBackupNameIsTooLong(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("path-length limits differ on Windows")
+	}
+	path := filepath.Join(t.TempDir(), strings.Repeat("a", 250))
+	const corrupt = "{"
+	if err := os.WriteFile(path, []byte(corrupt), 0o600); err != nil {
+		t.Skipf("filesystem does not support fixture filename: %v", err)
+	}
+	if _, err := os.Lstat(path + ".corrupt.20060102_150405"); err == nil || os.IsNotExist(err) {
+		t.Skip("filesystem supports the longer backup filename")
+	}
+	state, err := NewJSONStore(path).Load()
+	if state != nil || err == nil || !strings.Contains(err.Error(), "backup failed") {
+		t.Fatalf("Load() got state %v, error %v; want a backup error", state, err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != corrupt {
+		t.Fatalf("original save changed: %q, %v", got, err)
+	}
+}
+
 func TestJSONStoreSave_NormalizesBeforeWriting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "save.json")
 	store := NewJSONStore(path)

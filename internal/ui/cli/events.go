@@ -8,12 +8,7 @@ import (
 	"github.com/divijg19/Grimoire/internal/engine"
 )
 
-func (a *App) handle(events engine.Events, err error) {
-	if err != nil {
-		fmt.Fprintln(a.out, cs("Error: "+err.Error(), bold, red))
-		return
-	}
-
+func (a *App) handle(events engine.Events) error {
 	for _, e := range events {
 		a.renderEvent(e)
 	}
@@ -23,8 +18,9 @@ func (a *App) handle(events engine.Events, err error) {
 		fmt.Fprintln(a.out, c("Combat active: attack, defend, flee, use <item>.", yellow))
 	}
 	if saveErr := a.store.Save(a.state); saveErr != nil {
-		fmt.Fprintln(a.out, cs("Error: auto-save failed: "+saveErr.Error(), bold, red))
+		return fmt.Errorf("auto-save failed: %w", saveErr)
 	}
+	return nil
 }
 
 func (a *App) renderEvent(e engine.Event) {

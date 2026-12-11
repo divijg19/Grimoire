@@ -18,8 +18,8 @@ Supported: Linux and macOS, amd64 and arm64. Windows users should build with
 ```text
 install.sh [options]
 
---version <v>   Release version, e.g. v0.2.0 or 0.2.0 (default: latest)
---dir <path>    Install directory (default: /usr/local/bin)
+--version <v>   Release version, e.g. v0.2.1 or 0.2.1 (default: latest)
+--dir <path>    Install directory (default: $XDG_BIN_HOME or ~/.local/bin)
 --bin <name>    Installed binary name (default: grimoire)
 --no-verify     Skip checksum verification (not recommended)
 -h, --help      Show help
@@ -28,7 +28,7 @@ install.sh [options]
 Examples:
 
 ```sh
-./install.sh --version 0.2.0
+./install.sh --version 0.2.1
 ./install.sh --dir "$HOME/.local/bin"
 ```
 
@@ -40,12 +40,14 @@ Examples:
 | `GRIMOIRE_VERSION` | Same as `--version` |
 | `GRIMOIRE_BIN` | Same as `--bin` |
 | `INSTALL_DIR` | Same as `--dir` |
+| `XDG_BIN_HOME` | Optional absolute user binary directory; defaults to `$HOME/.local/bin` |
 | `GRIMOIRE_SKIP_VERIFY` | `1` skips checksum verification |
-| `GRIMOIRE_BASE_URL` | URL of a release directory containing the binaries and `checksums.txt` (mirrors/testing) |
+| `GRIMOIRE_BASE_URL` | URL of a release directory containing the binaries and `checksums.txt`; pass `--version` for versioned mirror filenames |
 
-If the default `/usr/local/bin` is not writable, the script falls back to
-`~/.local/bin`. An unusable directory specified via `--dir` or `INSTALL_DIR`
-is an error. `--bin` takes a filename within the install directory.
+The installer uses `--dir`, then `INSTALL_DIR`, then an absolute `XDG_BIN_HOME`,
+then `$HOME/.local/bin`. It rejects destinations under `/usr` and reports an
+unusable destination instead of silently switching directories. `--bin` takes
+a filename within the install directory.
 
 ## Verification
 
@@ -53,11 +55,17 @@ The installer downloads `checksums.txt` from the same release and compares the
 SHA-256 of the artifact. It uses `sha256sum`, `shasum -a 256`, or
 `openssl dgst -sha256`. A mismatch aborts before anything is installed.
 
+From `v0.2.1`, release assets use names such as
+`grimoire_v0.2.1_linux_amd64` and `grimoire_v0.2.1_windows_amd64.exe`. The
+installer also recognizes the older filenames in published checksum manifests.
+
 ## Manual install
 
 ```sh
 go build ./cmd/grimoire
-install -m 0755 grimoire ~/.local/bin/grimoire
+bin_dir="${XDG_BIN_HOME:-"$HOME/.local/bin"}"
+mkdir -p "$bin_dir"
+install -m 0755 grimoire "$bin_dir/grimoire"
 ```
 
 ## Troubleshooting
