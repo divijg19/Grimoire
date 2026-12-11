@@ -2,10 +2,14 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/divijg19/Grimoire/internal/engine"
+	"github.com/divijg19/Grimoire/internal/ui"
 )
 
 // ================================
@@ -51,101 +55,111 @@ func cs(s string, clrs ...color) string {
 // Symbols
 // ================================
 
-const (
-	heart = "♥"
-	spark = "⚡"
-)
-
 // ================================
 // HUD
 // ================================
 
-func RenderHUD(state *engine.State) {
+// RenderHUD prints the full character sheet.
+func RenderHUD(w io.Writer, state *engine.State) {
 	p := state.Player
 	width := 64
 
-	hr := "+" + repeat("-", width-2) + "+"
+	hr := "+" + strings.Repeat("-", width-2) + "+"
 	title := fmt.Sprintf(" %s (%s) - Lv %d ", p.Name, p.Class, p.Level)
 	loc := state.Meta.Location
+	if l, ok := engine.Locations[loc]; ok {
+		loc = l.Name
+	}
 
-	//header := "|" + padRight(title, width-2-len(loc)) + loc + "|"
+	fmt.Fprintln(w, c(hr, cyan))
+	leftRaw := padRight(title, max(0, width-2-utf8.RuneCountInString(loc)))
+	fmt.Fprintln(w, cs("|"+leftRaw, bold, cyan)+cs(loc+"|", cyan))
 
-	fmt.Println(c(hr, cyan))
-	// keep padding calculations on raw strings, then apply bold+cyan to the
-	// title portion when printing so alignment stays correct.
-	leftRaw := padRight(title, width-2-len(loc))
-	fmt.Println(cs("|"+leftRaw, bold, cyan) + cs(loc+"|", cyan))
-
-	// HP bar
 	hpBar := bar(p.HP, p.MaxHP, 30)
-	hpLine := fmt.Sprintf(
-		"| HP %s %s %d/%d",
-		hpBar, heart, p.HP, p.MaxHP,
-	)
-	fmt.Println(colorByRatio(hpLine, p.HP, p.MaxHP))
+	hpLine := fmt.Sprintf("| HP %s %s %d/%d", hpBar, ui.ActiveGlyphs.Heart, p.HP, p.MaxHP)
+	fmt.Fprintln(w, colorByRatio(hpLine, p.HP, p.MaxHP))
 
-	// SP bar
-	spBar := "[" + repeat("●", min(p.SP, 12)) + repeat(" ", max(0, 12-p.SP)) + "]"
-	spLine := fmt.Sprintf("| SP %s %s %d", spBar, spark, p.SP)
-	fmt.Println(cs(padRight(spLine, width-1)+"|", magenta, bold))
+	const spWidth = 12
+	filledSP := ui.BarFill(p.SP, p.MaxSP, spWidth)
+	spBar := "[" + strings.Repeat(ui.ActiveGlyphs.BarDot, filledSP) + strings.Repeat(" ", spWidth-filledSP) + "]"
+	spLine := fmt.Sprintf("| SP %s %s %d/%d", spBar, ui.ActiveGlyphs.Spark, p.SP, p.MaxSP)
+	fmt.Fprintln(w, cs(padRight(spLine, width-1)+"|", magenta, bold))
 
-	// XP
 	need := engine.XPToNext(p.Level)
 	xpBar := bar(p.XP, need, 30)
 	xpLine := fmt.Sprintf("| XP %s %d/%d", xpBar, p.XP, need)
-	fmt.Println(cs(padRight(xpLine, width-1)+"|", blue, bold))
+	fmt.Fprintln(w, cs(padRight(xpLine, width-1)+"|", blue, bold))
 
-	// Resources
-	res := fmt.Sprintf(
-		"| Gold: %d | Commands: %d",
-		p.Gold, state.Meta.CommandCount,
-	)
-	fmt.Println(cs(padRight(res, width-1)+"|", cyan, bold))
+	res := fmt.Sprintf("| Gold: %d | Commands: %d", p.Gold, state.Meta.CommandCount)
+	fmt.Fprintln(w, cs(padRight(res, width-1)+"|", cyan, bold))
 
-	// Inventory
-	fmt.Println(cs("| Inventory:", bold, cyan))
-	if len(p.Inventory) == 0 {
-		fmt.Println(c("|  (empty)", dim))
-	} else {
-		renderInventory(p, width)
+	quest, progress, target := engine.ActiveQuest(state)
+	qLine := fmt.Sprintf("| Bounty: %s %d/%d", quest.Name, progress, target)
+	fmt.Fprintln(w, cs(padRight(qLine, width-1)+"|", magenta))
+
+	if exp := state.Expedition; exp != nil {
+		where := exp.Current
+		if node := exp.Nodes[exp.Current]; node != nil {
+			where = node.Name
+		}
+		line := fmt.Sprintf("| Expedition: danger %d · %d rooms · %s", exp.Danger, len(exp.Nodes), where)
+		fmt.Fprintln(w, cs(padRight(truncateRunes(line, width-1), width-1)+"|", cyan))
 	}
 
-	fmt.Println(c(hr, cyan))
+	weapon := "none"
+	if item, ok := engine.EquippedItem(&p, engine.SlotWeapon); ok {
+		weapon = item.Name
+	}
+	armor := "none"
+	if item, ok := engine.EquippedItem(&p, engine.SlotArmor); ok {
+		armor = item.Name
+	}
+	fmt.Fprintln(w, cs(padRight("| Weapon: "+weapon+" | Armor: "+armor, width-1)+"|", cyan))
+
+	fmt.Fprintln(w, cs("| Inventory:", bold, cyan))
+	if len(p.Inventory) == 0 {
+		fmt.Fprintln(w, c("|  (empty)", dim))
+	} else {
+		renderInventory(w, p, width)
+	}
+
+	fmt.Fprintln(w, c(hr, cyan))
 }
 
-// RenderHP prints a compact view showing only the HP line (used after commands)
-func RenderHP(state *engine.State) {
+// RenderHP prints a compact view showing only the HP line (used after commands).
+func RenderHP(w io.Writer, state *engine.State) {
 	p := state.Player
 	width := 64
 
-	hr := "+" + repeat("-", width-2) + "+"
+	hr := "+" + strings.Repeat("-", width-2) + "+"
 	title := fmt.Sprintf(" %s (%s) - Lv %d ", p.Name, p.Class, p.Level)
 	loc := state.Meta.Location
+	if l, ok := engine.Locations[loc]; ok {
+		loc = l.Name
+	}
 
-	leftRaw := padRight(title, width-2-len(loc))
-	// compact header with bold title
-	fmt.Println(c(hr, cyan))
-	fmt.Println(cs("|"+leftRaw, bold, cyan) + cs(loc+"|", cyan))
+	leftRaw := padRight(title, max(0, width-2-utf8.RuneCountInString(loc)))
+	fmt.Fprintln(w, c(hr, cyan))
+	fmt.Fprintln(w, cs("|"+leftRaw, bold, cyan)+cs(loc+"|", cyan))
 
-	// HP line only
 	hpBar := bar(p.HP, p.MaxHP, 30)
-	hpLine := fmt.Sprintf("| HP %s %s %d/%d", hpBar, heart, p.HP, p.MaxHP)
-	fmt.Println(colorByRatio(hpLine, p.HP, p.MaxHP))
+	hpLine := fmt.Sprintf("| HP %s %s %d/%d", hpBar, ui.ActiveGlyphs.Heart, p.HP, p.MaxHP)
+	fmt.Fprintln(w, colorByRatio(hpLine, p.HP, p.MaxHP))
 
-	fmt.Println(c(hr, cyan))
+	fmt.Fprintln(w, c(hr, cyan))
 }
 
 // ================================
 // Inventory
 // ================================
 
-func renderInventory(p engine.Player, width int) {
+func renderInventory(w io.Writer, p engine.Player, width int) {
 	type entry struct {
 		id    string
 		count int
 	}
 
-	var items []entry
+	items := make([]entry, 0, len(p.Inventory))
 	for id, cnt := range p.Inventory {
 		items = append(items, entry{id, cnt})
 	}
@@ -153,15 +167,15 @@ func renderInventory(p engine.Player, width int) {
 	// keep inventory display deterministic
 	sort.Slice(items, func(i, j int) bool { return items[i].id < items[j].id })
 
-	colW := (width - 6) / 2
+	colW := max(1, (width-6)/2)
 	for i := 0; i < len(items); i += 2 {
-		left := fmt.Sprintf("  - %s x%d", items[i].id, items[i].count)
+		left := fmt.Sprintf("  - %s x%d", itemName(items[i].id), items[i].count)
 		right := ""
 		if i+1 < len(items) {
-			right = fmt.Sprintf("  - %s x%d", items[i+1].id, items[i+1].count)
+			right = fmt.Sprintf("  - %s x%d", itemName(items[i+1].id), items[i+1].count)
 		}
 		line := padRight(left, colW) + "  " + padRight(right, colW)
-		fmt.Println(c("|"+padRight(line, width-2)+"|", dim))
+		fmt.Fprintln(w, c("|"+padRight(line, width-2)+"|", dim))
 	}
 }
 
@@ -169,16 +183,22 @@ func renderInventory(p engine.Player, width int) {
 // Helpers
 // ================================
 
-func bar(cur, max, w int) string {
-	if max <= 0 {
-		return "[" + repeat(" ", w) + "]"
+func bar(cur, maxV, w int) string {
+	if w <= 0 {
+		return "[]"
 	}
-	filled := (cur * w) / max
-	return "[" + repeat("█", filled) + repeat(" ", w-filled) + "]"
+	if maxV <= 0 {
+		return "[" + strings.Repeat(" ", w) + "]"
+	}
+	filled := ui.BarFill(cur, maxV, w)
+	return "[" + strings.Repeat(ui.ActiveGlyphs.BarFull, filled) + strings.Repeat(" ", w-filled) + "]"
 }
 
-func colorByRatio(line string, cur, max int) string {
-	ratio := float64(cur) / float64(max)
+func colorByRatio(line string, cur, maxV int) string {
+	if maxV <= 0 {
+		return c(padRight(line, 63)+"|", red)
+	}
+	ratio := float64(cur) / float64(maxV)
 	switch {
 	case ratio < 0.4:
 		return c(padRight(line, 63)+"|", red)
@@ -189,17 +209,17 @@ func colorByRatio(line string, cur, max int) string {
 	}
 }
 
-func repeat(s string, n int) string {
-	out := ""
-	for i := 0; i < n; i++ {
-		out += s
-	}
-	return out
-}
-
 func padRight(s string, n int) string {
-	for len(s) < n {
+	for utf8.RuneCountInString(s) < n {
 		s += " "
 	}
 	return s
+}
+
+func truncateRunes(s string, maxWidth int) string {
+	r := []rune(s)
+	if len(r) <= maxWidth {
+		return s
+	}
+	return string(r[:maxWidth])
 }

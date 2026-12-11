@@ -39,6 +39,14 @@ func (r *seqRNG) Float64() float64 {
 	return v
 }
 
+func useTestArena(t *testing.T, enemies ...string) {
+	t.Helper()
+	Locations["test_arena"] = Location{
+		ID: "test_arena", Name: "Test Arena", MinLevel: 1, Enemies: enemies,
+	}
+	t.Cleanup(func() { delete(Locations, "test_arena") })
+}
+
 func TestRest_SpendsSPAndClampsHP(t *testing.T) {
 	state := DefaultState()
 	state.Player.HP = 80
@@ -69,59 +77,81 @@ func TestRest_NotEnoughSP(t *testing.T) {
 	}
 }
 
-func TestGrantXP_MultipleLevelUps(t *testing.T) {
-	state := DefaultState()
-	state.Player.Level = 1
-	state.Player.XP = 0
-	state.Player.MaxHP = 100
-	state.Player.HP = 90
+func TestGrantXP(t *testing.T) {
+	cases := []struct {
+		name      string
+		amount    int
+		level, xp int
+		hp, maxHP int
+		events    int
+	}{
+		{name: "negative award", amount: -1, level: 1, hp: 90, maxHP: 100},
+		{name: "zero award", level: 1, hp: 90, maxHP: 100},
+		{name: "below threshold", amount: 99, level: 1, xp: 99, hp: 90, maxHP: 100, events: 1},
+		{name: "exact threshold", amount: 100, level: 2, hp: 100, maxHP: 110, events: 3},
+		{name: "multiple levels", amount: 350, level: 3, xp: 50, hp: 110, maxHP: 120, events: 5},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := DefaultState()
+			state.Player.HP = 90
 
-	events := GrantXP(&state, 350)
-	if len(events) < 3 {
-		t.Fatalf("expected xp + level events, got %d", len(events))
-	}
-	if state.Player.Level != 3 {
-		t.Fatalf("expected level 3, got %d", state.Player.Level)
-	}
-	if state.Player.XP != 50 {
-		t.Fatalf("expected remaining XP 50, got %d", state.Player.XP)
-	}
-	if state.Player.MaxHP != 120 {
-		t.Fatalf("expected MaxHP 120, got %d", state.Player.MaxHP)
-	}
-	if state.Player.HP != 110 {
-		t.Fatalf("expected HP 110 after level-up heals, got %d", state.Player.HP)
+			events := GrantXP(&state, tc.amount)
+			if len(events) != tc.events {
+				t.Errorf("got %d events, want %d", len(events), tc.events)
+			}
+			player := &state.Player
+			if player.Level != tc.level || player.XP != tc.xp {
+				t.Errorf("got level %d and XP %d, want level %d and XP %d", player.Level, player.XP, tc.level, tc.xp)
+			}
+			if player.HP != tc.hp || player.MaxHP != tc.maxHP {
+				t.Errorf("got HP %d/%d, want %d/%d", player.HP, player.MaxHP, tc.hp, tc.maxHP)
+			}
+		})
 	}
 }
 
-func TestResolveCombat_WinDeterministicWithLoot(t *testing.T) {
+func TestEncounter_WinGrantsRewardsAndLoot(t *testing.T) {
 	state := DefaultState()
 	state.Player.Level = 10
-	state.Player.HP = 100
+	state.Player.HP = state.Player.MaxHP
 
-	rng := &seqRNG{ints: []int{0}, floats: []float64{0.05, 0.05}}
-	result, events := ResolveCombat(&state, Enemies["goblin"], rng)
+	events, err := BeginEncounter(&state, Enemies["goblin"], &seqRNG{ints: []int{50}}, 1)
+	if err != nil {
+		t.Fatalf("begin encounter: %v", err)
+	}
+	if state.Encounter == nil {
+		t.Fatalf("encounter was not created")
+	}
+	state.Encounter.EnemyHP = 1
 
-	if result.Outcome != "win" {
-		t.Fatalf("expected win, got %q", result.Outcome)
+	events = append(events, CombatAttack(&state, &seqRNG{ints: []int{0}, floats: []float64{0}})...)
+	if state.Encounter != nil {
+		t.Fatalf("encounter did not end")
 	}
-	if result.XP != Enemies["goblin"].XP || result.Gold != Enemies["goblin"].Gold {
-		t.Fatalf("unexpected rewards: xp=%d gold=%d", result.XP, result.Gold)
+
+	defeated := false
+	for _, e := range events {
+		if _, ok := e.(EnemyDefeated); ok {
+			defeated = true
+		}
 	}
-	if len(result.Loot) == 0 {
+	if !defeated {
+		t.Fatalf("missing EnemyDefeated event")
+	}
+	if !HasItem(&state.Player, "rusty_dagger", 2) {
 		t.Fatalf("expected deterministic loot drop")
 	}
-	if len(events) < 2 {
-		t.Fatalf("expected encounter and defeat events")
-	}
-	if state.Player.HP != 100 {
-		t.Fatalf("expected no HP loss, got %d", state.Player.HP)
+	if state.Player.Gold <= 50 {
+		t.Fatalf("victory did not grant gold: %d", state.Player.Gold)
 	}
 }
 
 func TestHunt_UsesExtraSPAndAppliesMultiplier(t *testing.T) {
+	useTestArena(t, "goblin")
 	state := DefaultState()
-	state.Player.Level = 10
+	state.Meta.Location = "test_arena"
+	state.Player.Level = 1
 	state.Player.XP = 0
 	state.Player.SP = 10
 	state.Player.Gold = 0
@@ -138,6 +168,13 @@ func TestHunt_UsesExtraSPAndAppliesMultiplier(t *testing.T) {
 	if state.Player.SP != 7 {
 		t.Fatalf("expected SP 7 after spending 3, got %d", state.Player.SP)
 	}
+	if state.Encounter == nil {
+		t.Fatalf("hunt did not start an encounter")
+	}
+	if state.Encounter.RewardMult != 1.5 {
+		t.Fatalf("reward multiplier = %v, want 1.5", state.Encounter.RewardMult)
+	}
+	ResolveEncounter(&state, &lcg{s: 1})
 	if state.Player.XP != 7 {
 		t.Fatalf("expected XP 7 (5 * 1.5), got %d", state.Player.XP)
 	}
@@ -147,8 +184,10 @@ func TestHunt_UsesExtraSPAndAppliesMultiplier(t *testing.T) {
 }
 
 func TestHunt_ClampsExtraSPToMax(t *testing.T) {
+	useTestArena(t, "goblin")
 	state := DefaultState()
-	state.Player.Level = 10
+	state.Meta.Location = "test_arena"
+	state.Player.Level = 1
 	state.Player.SP = 20
 
 	rng := &seqRNG{ints: []int{0, 0}, floats: []float64{1, 1}}
@@ -168,7 +207,7 @@ func TestExplore_TreasurePath(t *testing.T) {
 	state.Player.Gold = 0
 
 	rng := &seqRNG{ints: []int{0, 0, 1}}
-	events, err := Explore(&state, rng)
+	events, err := ExploreWilderness(&state, rng)
 	if err != nil {
 		t.Fatalf("Explore returned error: %v", err)
 	}
@@ -191,7 +230,7 @@ func TestExplore_PlayerDownReturnsError(t *testing.T) {
 	state := DefaultState()
 	state.Player.HP = 0
 
-	_, err := Explore(&state, &seqRNG{})
+	_, err := ExploreWilderness(&state, &seqRNG{})
 	if err == nil {
 		t.Fatalf("expected error when player HP is 0")
 	}

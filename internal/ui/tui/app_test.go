@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 	"github.com/divijg19/Grimoire/internal/engine"
 )
 
@@ -21,13 +21,13 @@ func TestSplitColumnOuterWidths_PreservesWidth(t *testing.T) {
 }
 
 func TestRenderInputPanel_HasConstantHeight(t *testing.T) {
-	short := renderInputPanel(40, "x")
-	long := renderInputPanel(40, strings.Repeat("a", 200))
+	short := renderInputPanel(40, "x", true)
+	long := renderInputPanel(40, strings.Repeat("a", 200), true)
 
 	shortHeight := lipgloss.Height(short)
 	longHeight := lipgloss.Height(long)
 
-	minimum := inputPanelStyle.GetVerticalFrameSize() + promptContentHeight
+	minimum := styles.InputPanel.GetVerticalFrameSize() + promptContentHeight
 	if shortHeight < minimum {
 		t.Fatalf("input panel height=%d below minimum=%d", shortHeight, minimum)
 	}
@@ -48,13 +48,13 @@ func TestView_DoesNotOverflowHeightAtNarrowWidths(t *testing.T) {
 		m.width = width
 		m.layout()
 		view := m.View()
-		if strings.Contains(view, "Terminal too small") {
+		if strings.Contains(view.Content, "Terminal too small") {
 			continue
 		}
-		if h := lipgloss.Height(view); h > m.height {
+		if h := lipgloss.Height(view.Content); h > m.height {
 			t.Fatalf("render overflow at width %d: viewHeight=%d termHeight=%d", width, h, m.height)
 		}
-		if w := lipgloss.Width(view); w > m.width {
+		if w := lipgloss.Width(view.Content); w > m.width {
 			t.Fatalf("render overflow at width %d: viewWidth=%d termWidth=%d", width, w, m.width)
 		}
 	}
@@ -69,11 +69,11 @@ func TestView_SizeWarningStable(t *testing.T) {
 	first := m.View()
 	second := m.View()
 
-	if first != second {
+	if first.Content != second.Content {
 		t.Fatalf("size warning changed between calls")
 	}
-	if !strings.Contains(first, "Terminal too small") {
-		t.Fatalf("expected terminal too small warning, got: %q", first)
+	if !strings.Contains(first.Content, "Terminal too small") {
+		t.Fatalf("expected terminal too small warning, got: %q", first.Content)
 	}
 }
 
@@ -84,8 +84,8 @@ func TestLayout_ProducesPositiveViewportDimensions(t *testing.T) {
 	m.height = 20
 	m.layout()
 
-	if m.viewport.Width < 1 || m.viewport.Height < 1 {
-		t.Fatalf("invalid viewport size: %dx%d", m.viewport.Width, m.viewport.Height)
+	if m.viewport.Width() < 1 || m.viewport.Height() < 1 {
+		t.Fatalf("invalid viewport size: %dx%d", m.viewport.Width(), m.viewport.Height())
 	}
 }
 
@@ -107,13 +107,13 @@ func TestLayout_WrapsLogsWithinViewportWidth(t *testing.T) {
 	m := newModel(&state, nil, nil)
 	m.height = 20
 	m.width = 70
-	m.logs = []string{strings.Repeat("This is a long event log line ", 10)}
+	m.logs = []LogEntry{{Kind: LogSystem, Text: strings.Repeat("This is a long event log line ", 10)}}
 	m.layout()
 
 	content := m.viewport.View()
 	for i, line := range strings.Split(content, "\n") {
-		if w := lipgloss.Width(line); w > m.viewport.Width {
-			t.Fatalf("viewport line %d exceeds width: got=%d max=%d", i, w, m.viewport.Width)
+		if w := lipgloss.Width(line); w > m.viewport.Width() {
+			t.Fatalf("viewport line %d exceeds width: got=%d max=%d", i, w, m.viewport.Width())
 		}
 	}
 }
@@ -123,8 +123,8 @@ func TestLeftColumnPanels_UseConsistentOuterWidth(t *testing.T) {
 	outerWidth := 42
 
 	hud := renderHUDPanel(&state, outerWidth)
-	logPane := logPanelStyle.Width(max(1, outerWidth-logPanelStyle.GetHorizontalFrameSize())).Render("Event Log\nentry")
-	input := renderInputPanel(outerWidth, "explore")
+	logPane := styles.LogPanel.Width(outerWidth).Render("Event Log\nentry")
+	input := renderInputPanel(outerWidth, "explore", true)
 
 	hudW := lipgloss.Width(hud)
 	logW := lipgloss.Width(logPane)

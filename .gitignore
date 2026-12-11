@@ -1,2 +1,10 @@
 grimoire
 grimoire.json
+.env
+*.lock
+dist/
+coverage.out
+cpu.out
+mem.out
+__pycache__/
+*.pyc

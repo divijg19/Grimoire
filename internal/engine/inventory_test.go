@@ -66,6 +66,7 @@ func TestNormalizeInventory_DeduplicatesAndFilters(t *testing.T) {
 
 func TestUseItem_AcceptsNonCanonicalID(t *testing.T) {
 	state := DefaultState()
+	state.Player.HP = 50
 	AddItem(&state.Player, "healing_potion", 1)
 
 	rng := &fixedRNG{ints: []int{0, 0}}

@@ -2,6 +2,9 @@
 """
 Grimoire - CLI RPG Engine (interactive REPL)
 
+Historical reference implementation. The Go binary in cmd/grimoire is the
+current game; this file is kept for portability examples and semantic parity.
+
 This file is a refreshed version with:
 - Polished HUD visuals with optional ANSI color support (obeys NO_COLOR env)
 - Two-column inventory display
@@ -12,7 +15,6 @@ This file is a refreshed version with:
 """
 
 import copy
-import getpass
 import json
 import os
 import random
@@ -21,7 +23,7 @@ import sys
 import time
 
 # === Configuration ===
-SAVE_FILE = "grimoire.json"
+SAVE_FILE = os.environ.get("GRIMOIRE_SAVE_FILE", "grimoire.json")
 TMP_SAVE = SAVE_FILE + ".tmp"
 REST_HP_PER_SP = 25  # HP restored per 1 SP used in rest
 DEFAULT_MAX_HP = 100
@@ -167,15 +169,6 @@ def load_game():
         try:
             with open(SAVE_FILE, "r") as f:
                 data = json.load(f)
-            # Ensure inventory is a dict (legacy list support)
-            p = data.get("player", {})
-            inv = p.get("inventory")
-            if isinstance(inv, list):
-                # convert list to stacked dict
-                stacked = {}
-                for item in inv:
-                    stacked[item] = stacked.get(item, 0) + 1
-                data["player"]["inventory"] = stacked
             # Sanitize basic numeric fields
             try:
                 data["player"]["hp"] = int(data["player"].get("hp", DEFAULT_MAX_HP))
@@ -367,40 +360,6 @@ def choose_enemy_for_location(game_state, extra_sp=0):
 
 
 # === Admin helpers ===
-def require_admin_interactive(provided_password=None):
-    """
-    Return True if admin auth succeeds; False otherwise.
-    - Uses GRIMOIRE_ADMIN_KEY env var as the secret.
-    - If GRIMOIRE_ADMIN_NONINTERACTIVE=1 and GRIMOIRE_ADMIN_KEY is present,
-      then if provided_password equals the key, allow non-interactive usage.
-    """
-    expected = os.environ.get("GRIMOIRE_ADMIN_KEY")
-    if not expected:
-        print(
-            colorize(
-                "[admin] Admin access disabled. Set GRIMOIRE_ADMIN_KEY env var to enable.",
-                _Colors.YELLOW,
-            )
-        )
-        return False
-
-    noninteractive = os.environ.get("GRIMOIRE_ADMIN_NONINTERACTIVE") == "1"
-    if noninteractive and provided_password is not None:
-        if provided_password == expected:
-            return True
-        print(colorize("[admin] Authentication failed (non-interactive).", _Colors.RED))
-        return False
-
-    try:
-        provided = getpass.getpass("[admin] Enter admin password: ")
-    except Exception:
-        provided = None
-    if provided != expected:
-        print(colorize("[admin] Authentication failed.", _Colors.RED))
-        return False
-    return True
-
-
 def admin_set_value(state, path, value):
     """
     Set a value in the current game state by dot-separated path.
@@ -632,26 +591,17 @@ def cmd_use(state, args):
 
 
 def cmd_admin(state, args):
-    """Admin operations on the current loaded state (requires GRIMOIRE_ADMIN_KEY).
+    """Developer operations on the loaded state.
     Usage:
-      admin set <path> <value>                 # path example: player.hp or meta.location
-      admin add inventory <path> <item> [qty]  # e.g. admin add inventory player.inventory healing_potion 2
+      admin set <path> <value>            # path example: player.hp or meta.location
+      admin add <path> <item> [qty]        # e.g. admin add player.inventory healing_potion 2
     """
     if not args:
         print("Usage: admin <set|add> ...")
         return False
 
-    # allow optional password as last arg for non-interactive scripts (not echoed)
-    provided_password = None
-    # If the caller provided --pw=xxx in args, capture it (convenience)
-    for a in args[:]:
-        if a.startswith("--pw="):
-            provided_password = a.split("=", 1)[1]
-            args.remove(a)
-            break
-
-    if not require_admin_interactive(provided_password):
-        return False
+    # Admin commands are local developer tools: the save file is editable
+    # JSON and this is a single-player game, so a password is not a boundary.
 
     sub = args[0]
     mutated = False
@@ -853,7 +803,7 @@ def print_usage():
     print("  save                Save game")
     print("  reset               Reset to defaults (confirmation required)")
     print("  exit / quit         Save and exit")
-    print("  admin ...           Admin commands (requires GRIMOIRE_ADMIN_KEY env var)")
+    print("  admin ...           Developer commands (local state editing)")
 
 
 def repl_loop():

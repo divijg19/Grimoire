@@ -1,37 +1,38 @@
+// Package engine implements the pure game rules.
 package engine
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // ================================
 // Explore
 // ================================
 
-// Explore resolves a single explore action.
-func Explore(state *State, rng RNG) (Events, error) {
+// ExploreWilderness resolves the original randomized explore roll.
+func ExploreWilderness(state *State, rng RNG) (Events, error) {
 	events := Events{}
 
 	if !state.Player.IsAlive() {
 		return events, errors.New("player is down (HP 0)")
 	}
+	if state.Encounter != nil {
+		return events, errors.New("finish the current encounter first")
+	}
 
 	state.Meta.CommandCount++
-
 	roll := rng.Intn(100) + 1
 
 	// Treasure (<=2%)
 	if roll <= 2 {
 		gold := 100 + rng.Intn(401) // 100–500
-		state.Player.Gold += gold
-		events = append(events,
-			ExplorationResult{Kind: "treasure"},
-			GoldGained{Amount: gold},
-		)
+		events = append(events, ExplorationResult{Kind: "treasure"})
+		events = append(events, GainGold(state, gold)...)
 
 		items := []string{"healing_potion", "rusty_dagger", "torch"}
 		item := items[rng.Intn(len(items))]
-		AddItem(state.PlayerPtr(), item, 1)
-		events = append(events, ItemAdded{ItemID: item, Count: 1})
-
+		events = append(events, GainItem(state, item, 1)...)
 		return events, nil
 	}
 
@@ -39,48 +40,27 @@ func Explore(state *State, rng RNG) (Events, error) {
 	if roll <= 10 {
 		items := []string{"healing_potion", "torch"}
 		item := items[rng.Intn(len(items))]
-		AddItem(state.PlayerPtr(), item, 1)
-		events = append(events,
-			ExplorationResult{Kind: "item"},
-			ItemAdded{ItemID: item, Count: 1},
-		)
+		events = append(events, ExplorationResult{Kind: "item"})
+		events = append(events, GainItem(state, item, 1)...)
 		return events, nil
 	}
 
 	// Gold find (<=30%)
 	if roll <= 30 {
 		gold := 5 + rng.Intn(46) // 5–50
-		state.Player.Gold += gold
-		events = append(events,
-			ExplorationResult{Kind: "gold"},
-			GoldGained{Amount: gold},
-		)
+		events = append(events, ExplorationResult{Kind: "gold"})
+		events = append(events, GainGold(state, gold)...)
 		return events, nil
 	}
 
 	// Enemy encounter (<=50%)
 	if roll <= 50 {
-		enemyID := ChooseEnemy(state, 0, rng)
-		enemy := Enemies[enemyID]
-
-		result, combatEvents := ResolveCombat(state, enemy, rng)
-		events = append(events, combatEvents...)
-
-		state.Player.HP = max(state.Player.HP, 0)
-
-		if result.Outcome == "win" {
-			events = append(events, GrantXP(state, result.XP)...)
-
-			state.Player.Gold += result.Gold
-			events = append(events, GoldGained{Amount: result.Gold})
-
-			for _, it := range result.Loot {
-				AddItem(state.PlayerPtr(), it, 1)
-				events = append(events, ItemAdded{ItemID: it, Count: 1})
-			}
+		enemyID, ok := ChooseEnemy(state, 0, rng)
+		if ok {
+			encEvents, _ := BeginEncounter(state, Enemies[enemyID], rng, 1)
+			events = append(events, encEvents...)
+			return events, nil
 		}
-
-		return events, nil
 	}
 
 	// Nothing
@@ -99,6 +79,14 @@ func Hunt(state *State, extraSP int, rng RNG) (Events, error) {
 	if !state.Player.IsAlive() {
 		return events, errors.New("player is down (HP 0)")
 	}
+	if state.Encounter != nil {
+		return events, errors.New("finish the current encounter first")
+	}
+
+	loc := GetLocation(state.Meta.Location)
+	if len(loc.Enemies) == 0 {
+		return events, fmt.Errorf("there is nothing to hunt in %s", loc.Name)
+	}
 
 	if extraSP < 0 {
 		extraSP = 0
@@ -116,34 +104,13 @@ func Hunt(state *State, extraSP int, rng RNG) (Events, error) {
 	state.Meta.CommandCount++
 	events = append(events, SPSpent{Amount: cost})
 
-	enemyID := ChooseEnemy(state, extraSP, rng)
-	enemy := Enemies[enemyID]
-
-	result, combatEvents := ResolveCombat(state, enemy, rng)
-	events = append(events, combatEvents...)
-
-	if result.Outcome == "win" {
-		mult := 1.0 + 0.25*float64(extraSP)
-		xp := int(float64(result.XP) * mult)
-		gold := int(float64(result.Gold) * mult)
-
-		events = append(events, GrantXP(state, xp)...)
-
-		state.Player.Gold += gold
-		events = append(events, GoldGained{Amount: gold})
-
-		for _, it := range result.Loot {
-			AddItem(state.PlayerPtr(), it, 1)
-			events = append(events, ItemAdded{ItemID: it, Count: 1})
-		}
-
-		// revive-to-1 rule
-		if state.Player.HP == 0 {
-			state.Player.HP = 1
-			events = append(events, HPRestored{Amount: 1})
-		}
+	enemyID, ok := ChooseEnemy(state, extraSP, rng)
+	if !ok {
+		return events, fmt.Errorf("there is nothing to hunt in %s", loc.Name)
 	}
-
+	mult := 1.0 + 0.25*float64(extraSP)
+	encEvents, _ := BeginEncounter(state, Enemies[enemyID], rng, mult)
+	events = append(events, encEvents...)
 	return events, nil
 }
 
@@ -153,23 +120,26 @@ func Hunt(state *State, extraSP int, rng RNG) (Events, error) {
 
 // Rest converts SP into HP.
 func Rest(state *State, sp int) (Events, error) {
-	events := Events{}
-
 	if sp <= 0 {
-		return events, errors.New("invalid SP amount")
+		return nil, errors.New("invalid SP amount")
 	}
 	if state.Player.SP < sp {
-		return events, errors.New("not enough SP")
+		return nil, errors.New("not enough SP")
+	}
+	if state.Player.HP >= state.Player.MaxHP {
+		return nil, errors.New("HP is already full")
 	}
 
+	before := state.Player.HP
 	state.Player.SP -= sp
-	events = append(events, SPSpent{Amount: sp})
-
-	hpGain := sp * RestHPPerSP
-	state.Player.HP += hpGain
+	state.Player.HP += sp * RestHPPerSP
 	state.Player.ClampHP()
+	state.Meta.CommandCount++
 
-	events = append(events, HPRestored{Amount: hpGain})
+	events := Events{SPSpent{Amount: sp}}
+	if healed := state.Player.HP - before; healed > 0 {
+		events = append(events, HPRestored{Amount: healed})
+	}
 	return events, nil
 }
 
@@ -177,106 +147,71 @@ func Rest(state *State, sp int) (Events, error) {
 // Use Item
 // ================================
 
-// UseItem applies item effects.
-func UseItem(state *State, itemID string, rng RNG) (Events, error) {
-	events := Events{}
+// applyItem applies item effects and consumes the item without advancing time.
+func applyItem(state *State, itemID string, rng RNG) (Events, error) {
 	itemID = NormalizeItemID(itemID)
 	if itemID == "" {
-		return events, errors.New("invalid item id")
+		return nil, errors.New("invalid item id")
 	}
-
 	if !HasItem(&state.Player, itemID, 1) {
-		return events, errors.New("item not in inventory")
+		return nil, errors.New("item not in inventory")
 	}
 
 	item, ok := Items[itemID]
 	if !ok {
-		return events, errors.New("unknown item")
+		return nil, errors.New("unknown item")
+	}
+	if item.Slot != "" {
+		return nil, fmt.Errorf("%s is equipment; use 'equip %s'", item.Name, itemID)
 	}
 
-	hpGain := 0
+	hpBefore, spBefore := state.Player.HP, state.Player.SP
+
 	if item.HPMax > 0 {
-		hpMin := item.HPMin
-		hpMax := item.HPMax
+		hpMin, hpMax := item.HPMin, item.HPMax
 		if hpMax < hpMin {
 			hpMax = hpMin
 		}
-		hpGain = hpMin + rng.Intn(hpMax-hpMin+1)
-		state.Player.HP += hpGain
+		state.Player.HP += hpMin + rng.Intn(hpMax-hpMin+1)
 	}
-
-	spGain := 0
 	if item.SPMax > 0 {
-		spMin := item.SPMin
-		spMax := item.SPMax
+		spMin, spMax := item.SPMin, item.SPMax
 		if spMax < spMin {
 			spMax = spMin
 		}
-		spGain = spMin + rng.Intn(spMax-spMin+1)
-		state.Player.SP += spGain
+		state.Player.SP = min(state.Player.MaxSP, state.Player.SP+spMin+rng.Intn(spMax-spMin+1))
 	}
-
-	if hpGain == 0 && spGain == 0 {
-		return events, errors.New("item has no use effect")
-	}
-
 	state.Player.ClampHP()
-	RemoveItem(&state.Player, itemID, 1)
 
-	events = append(events, ItemRemoved{ItemID: itemID, Count: 1})
+	hpGain := state.Player.HP - hpBefore
+	spGain := state.Player.SP - spBefore
+	pointGain := max(0, item.SkillPoints)
+	if hpGain == 0 && spGain == 0 && pointGain == 0 {
+		return nil, errors.New("item has no effect right now")
+	}
+
+	RemoveItem(&state.Player, itemID, 1)
+	state.Player.SkillPoints += pointGain
+
+	events := Events{ItemRemoved{ItemID: itemID, Count: 1}}
 	if hpGain > 0 {
 		events = append(events, HPRestored{Amount: hpGain})
 	}
-
+	if spGain > 0 {
+		events = append(events, SPRestored{Amount: spGain})
+	}
+	if pointGain > 0 {
+		events = append(events, SkillPointGained{Amount: pointGain})
+	}
 	return events, nil
 }
 
-// ================================
-// Helpers
-// ================================
-
-// ChooseEnemy mirrors Python enemy selection logic.
-func ChooseEnemy(state *State, extraSP int, rng RNG) string {
-	pool := []string{"goblin", "skeleton", "bandit", "wolf", "bear", "orc"}
-	weights := []int{25, 20, 15, 10, 5, 2}
-
-	if state.Player.Level >= 3 {
-		for i := range weights {
-			weights[i] = max(5, weights[i]-5)
-		}
-		weights[2] += 5 // bandit bias
+// UseItem applies item effects and advances the command counter.
+func UseItem(state *State, itemID string, rng RNG) (Events, error) {
+	events, err := applyItem(state, itemID, rng)
+	if err != nil {
+		return nil, err
 	}
-
-	if extraSP > 0 {
-		weights[0] = max(0, weights[0]-extraSP*8)
-		weights[len(weights)-1] += extraSP * 8
-	}
-
-	total := 0
-	for _, w := range weights {
-		total += w
-	}
-
-	roll := rng.Intn(total)
-	cum := 0
-	for i, w := range weights {
-		cum += w
-		if roll < cum {
-			return pool[i]
-		}
-	}
-
-	return pool[0]
-}
-
-// PlayerPtr helper (clarity)
-func (s *State) PlayerPtr() *Player {
-	return &s.Player
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
+	state.Meta.CommandCount++
+	return events, nil
 }
