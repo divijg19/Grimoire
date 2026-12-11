@@ -48,7 +48,7 @@ jobs:
       - uses: actions/download-artifact@v8
         if: steps.release.outputs.published != 'true'
         with:
-          pattern: grimoire-*
+          pattern: grimoire_*
           merge-multiple: true
           path: dist
 
@@ -57,9 +57,9 @@ jobs:
         working-directory: dist
         run: |
           assets=(
-            grimoire-linux-amd64 grimoire-linux-arm64
-            grimoire-darwin-amd64 grimoire-darwin-arm64
-            grimoire-windows-amd64.exe
+            "grimoire_${TAG}_linux_amd64" "grimoire_${TAG}_linux_arm64"
+            "grimoire_${TAG}_darwin_amd64" "grimoire_${TAG}_darwin_arm64"
+            "grimoire_${TAG}_windows_amd64.exe"
           )
           mkdir ../release
           for asset in "${assets[@]}"; do
@@ -95,9 +95,10 @@ jobs:
         if: steps.release.outputs.published != 'true'
         with:
           tag_name: ${{ env.TAG }}
+          name: ${{ env.TAG }}
           generate_release_notes: ${{ steps.release.outputs.draft_id == '' }}
           overwrite_files: false
           fail_on_unmatched_files: true
           files: |
-            release/grimoire-*
+            release/grimoire_*
             release/checksums.txt

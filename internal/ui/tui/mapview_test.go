@@ -95,42 +95,44 @@ func TestMapOverlay_MouseClickSelects(t *testing.T) {
 	m.openMapOverlay()
 
 	target := engine.AdjacentNodes(m.state)[0]
-	render := renderExpeditionGrid(m.state.Expedition, m.mapOverlay.cursor, m.mapOverlay.zoom, m.mapOverlay.filter, "")
-	pos, ok := render.Positions[target.ID]
-	if !ok {
-		t.Fatalf("adjacent node is not rendered")
-	}
-
 	originX := outerMarginLeft + 1 + 1
 	originY := outerMarginTop + 1 + 3
-	m = press(m, tea.MouseClickMsg{X: originX + pos[0], Y: originY + pos[1], Button: tea.MouseLeft})
+	m = press(m, tea.MouseClickMsg{
+		X: originX + target.X*(m.mapOverlay.zoom+1), Y: originY + target.Y, Button: tea.MouseLeft,
+	})
 	if m.mapOverlay.cursor != target.ID {
 		t.Fatalf("click selected %q, want %q", m.mapOverlay.cursor, target.ID)
 	}
 }
 
-func TestRenderExpeditionGrid_PositionsAndGlyphs(t *testing.T) {
+func TestMapOverlay_MouseIgnoresClippedRows(t *testing.T) {
+	m := mapTestModel(t)
+	m.height = 8
+	m.openMapOverlay()
+	_, innerH := m.inventoryPanelSize()
+	_, _, bodyH := mapBodySize(0, innerH)
+	target := m.state.Expedition.Nodes[m.state.Expedition.Boss]
+	target.Visited = true
+	if target.Y < bodyH {
+		t.Fatal("fixture must place the boss below the visible grid")
+	}
+	m.mapClick(outerMarginLeft+2+target.X*(m.mapOverlay.zoom+1), outerMarginTop+4+target.Y)
+	if m.mapOverlay.cursor == target.ID {
+		t.Fatal("click selected a node below the visible grid")
+	}
+}
+
+func TestRenderExpeditionGrid_ASCIIGlyphs(t *testing.T) {
 	m := mapTestModel(t)
 	exp := m.state.Expedition
-	render := renderExpeditionGrid(exp, exp.Start, 2, 0, "")
-
-	start := exp.Nodes[exp.Start]
-	pos := render.Positions[start.ID]
-	if pos[0] != start.X*render.CellW || pos[1] != start.Y {
-		t.Fatalf("start position = %v, want (%d,%d)", pos, start.X*render.CellW, start.Y)
-	}
 
 	t.Cleanup(func() { _ = ui.SetGlyphs("fancy") })
 	if err := ui.SetGlyphs("ascii"); err != nil {
 		t.Fatalf("set glyphs: %v", err)
 	}
-	render = renderExpeditionGrid(exp, exp.Start, 1, 0, "")
-	joined := ""
-	for _, line := range render.Lines {
-		joined += line
-	}
-	if joined == "" {
-		t.Fatalf("empty map render")
+	lines := renderExpeditionGrid(exp, exp.Start, 1, 0, "")
+	if !strings.Contains(lines[exp.Nodes[exp.Start].Y], ui.ActiveGlyphs.Current) {
+		t.Fatal("map does not show the current node")
 	}
 }
 

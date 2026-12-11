@@ -52,12 +52,6 @@ func (o *mapOverlay) open(exp *engine.Expedition) {
 	o.showLegend = false
 }
 
-type mapRender struct {
-	Lines     []string
-	Positions map[string][2]int
-	CellW     int
-}
-
 func mapNodeMatches(node *engine.MapNode, filter int, query string) bool {
 	if node == nil {
 		return false
@@ -101,17 +95,17 @@ func mapNodeStyle(kind string) lipgloss.Style {
 	}
 }
 
-func renderExpeditionGrid(exp *engine.Expedition, cursor string, zoom, filter int, query string) mapRender {
-	result := mapRender{Lines: []string{}, Positions: map[string][2]int{}, CellW: zoom + 1}
+func renderExpeditionGrid(exp *engine.Expedition, cursor string, zoom, filter int, query string) []string {
 	if exp == nil {
-		return result
+		return nil
 	}
 
 	visible := engine.VisibleNodes(exp)
 	rows := engine.ExpeditionMap(exp)
-	cellW := result.CellW
+	cellW := zoom + 1
+	lines := make([]string, 0, len(rows))
 
-	for y, row := range rows {
+	for _, row := range rows {
 		var b strings.Builder
 		for x, node := range row {
 			if node == nil {
@@ -151,11 +145,10 @@ func renderExpeditionGrid(exp *engine.Expedition, cursor string, zoom, filter in
 			}
 
 			b.WriteString(cell)
-			result.Positions[node.ID] = [2]int{x * cellW, y}
 		}
-		result.Lines = append(result.Lines, strings.TrimRight(b.String(), " "))
+		lines = append(lines, strings.TrimRight(b.String(), " "))
 	}
-	return result
+	return lines
 }
 
 func linked(node *engine.MapNode, id string) bool {
@@ -170,6 +163,16 @@ func linked(node *engine.MapNode, id string) bool {
 	return false
 }
 
+func mapBodySize(innerW, innerH int) (gridW, detailW, bodyH int) {
+	bodyH = max(1, innerH-5) // header, tabs, search, message, footer
+	gridW = innerW
+	if innerW >= 80 {
+		detailW = min(40, max(26, innerW/3))
+		gridW = innerW - detailW - 1
+	}
+	return gridW, detailW, bodyH
+}
+
 // ================================
 // Overlay rendering
 // ================================
@@ -181,13 +184,7 @@ func (m model) renderMapOverlay() string {
 		return styles.Dim.Render("No expedition.")
 	}
 	innerW, innerH := m.inventoryPanelSize()
-	bodyH := max(1, innerH-5) // header, tabs, search, message, footer
-	gridW := innerW
-	detailW := 0
-	if innerW >= 80 {
-		detailW = min(40, max(26, innerW/3))
-		gridW = innerW - detailW - 1
-	}
+	gridW, detailW, bodyH := mapBodySize(innerW, innerH)
 
 	summary := engine.ExpeditionSummaryOf(exp)
 	where := exp.Current
@@ -203,7 +200,7 @@ func (m model) renderMapOverlay() string {
 	search := o.searchLine()
 
 	grid := renderExpeditionGrid(exp, o.cursor, o.zoom, o.filter, strings.ToLower(strings.TrimSpace(o.search.Value())))
-	gridBlock := padBlock(strings.Join(grid.Lines, "\n"), gridW, bodyH)
+	gridBlock := padBlock(strings.Join(grid, "\n"), gridW, bodyH)
 
 	body := gridBlock
 	if detailW > 10 {
@@ -566,22 +563,28 @@ func (m *model) mapClick(x, y int) {
 	originX := outerMarginLeft + 1 + 1 // border + padding
 	originY := outerMarginTop + 1 + 3  // border + header/tabs/search
 
-	render := renderExpeditionGrid(exp, o.cursor, o.zoom, o.filter, strings.ToLower(strings.TrimSpace(o.search.Value())))
+	innerW, innerH := m.inventoryPanelSize()
+	gridW, _, bodyH := mapBodySize(innerW, innerH)
 	relX, relY := x-originX, y-originY
-	for id, pos := range render.Positions {
-		if relY != pos[1] || relX < pos[0] || relX >= pos[0]+render.CellW {
-			continue
-		}
-		if o.lastClick == id {
-			o.cursor = id
-			m.mapTravel()
-			o.lastClick = ""
-			return
-		}
-		o.cursor = id
-		o.lastClick = id
+	if relX < 0 || relX >= gridW || relY < 0 || relY >= bodyH {
 		return
 	}
+	rows := engine.ExpeditionMap(exp)
+	col := relX / (o.zoom + 1)
+	if relY >= len(rows) || col >= len(rows[relY]) {
+		return
+	}
+	node := rows[relY][col]
+	if node == nil || (node.ID != exp.Current && !node.Visited && !engine.VisibleNodes(exp)[node.ID]) {
+		return
+	}
+	o.cursor = node.ID
+	if o.lastClick == node.ID {
+		m.mapTravel()
+		o.lastClick = ""
+		return
+	}
+	o.lastClick = node.ID
 }
 
 func padBlock(s string, width, height int) string {

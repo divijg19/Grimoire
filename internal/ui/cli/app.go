@@ -39,11 +39,9 @@ func NewApp(state *engine.State, store ports.Store, rng ports.RNG, dev bool) *Ap
 }
 
 // RunOnce executes a single command without entering the REPL.
-func (a *App) RunOnce(args []string) {
-	if len(args) == 0 {
-		return
-	}
-	a.dispatch(strings.Join(args, " "))
+func (a *App) RunOnce(args []string) error {
+	_, err := a.dispatchArgs(args)
+	return err
 }
 
 // Run starts the interactive REPL.
@@ -62,7 +60,9 @@ func (a *App) Run() {
 		fmt.Fprint(a.out, cs(prompt, bold, cyan))
 		if !a.scanner.Scan() {
 			fmt.Fprintln(a.out, cs("\nExiting and saving...", yellow))
-			_ = a.store.Save(a.state)
+			if err := a.store.Save(a.state); err != nil {
+				fmt.Fprintln(a.out, c("Save failed: "+err.Error(), red))
+			}
 			return
 		}
 

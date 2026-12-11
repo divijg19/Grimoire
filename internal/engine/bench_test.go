@@ -8,11 +8,11 @@ func BenchmarkExplore(b *testing.B) {
 	rng := &lcg{s: 1}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, _ = ExploreWilderness(&state, rng)
-		if state.Player.HP <= 0 {
-			state = DefaultState()
-			state.Meta.Location = "whispering_woods"
+		if _, err := ExploreWilderness(&state, rng); err != nil {
+			b.Fatal(err)
 		}
+		// Benchmark exploration, not combat or subsequent rejected actions.
+		state.Encounter = nil
 	}
 }
 

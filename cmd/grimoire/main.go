@@ -83,8 +83,7 @@ func run() error {
 
 	if flag.NArg() > 0 {
 		app := cli.NewApp(state, store, rng, *devMode)
-		app.RunOnce(flag.Args())
-		return nil
+		return app.RunOnce(flag.Args())
 	}
 
 	if *useCLI {

@@ -80,13 +80,24 @@ func uniqueNodeName(rng RNG, used map[string]bool) string {
 	}
 }
 
+const (
+	baseExpeditionWidth  = 5
+	baseExpeditionHeight = 4
+	maxExpeditionGrowth  = 3
+)
+
+func (exp *Expedition) hasValidSize() bool {
+	return exp.Width > 0 && exp.Width <= baseExpeditionWidth+maxExpeditionGrowth &&
+		exp.Height > 0 && exp.Height <= baseExpeditionHeight+maxExpeditionGrowth
+}
+
 // GenerateExpedition builds a connected grid map scaled by danger.
 func GenerateExpedition(rng RNG, danger int) *Expedition {
 	if danger < 1 {
 		danger = 1
 	}
-	w := 5 + min(3, danger/2)
-	h := 4 + min(3, danger/2)
+	w := baseExpeditionWidth + min(maxExpeditionGrowth, danger/2)
+	h := baseExpeditionHeight + min(maxExpeditionGrowth, danger/2)
 
 	start := cell{rng.Intn(w), 0}
 	bossCell := cell{rng.Intn(w), h - 1}
@@ -624,7 +635,8 @@ func (s *State) NormalizeExpedition() {
 	if exp == nil {
 		return
 	}
-	if exp.Nodes == nil || exp.Nodes[exp.Current] == nil || exp.Nodes[exp.Start] == nil || exp.Nodes[exp.Boss] == nil {
+	if !exp.hasValidSize() || exp.Danger < 1 ||
+		exp.Nodes[exp.Current] == nil || exp.Nodes[exp.Start] == nil || exp.Nodes[exp.Boss] == nil {
 		s.Expedition = nil
 		return
 	}
@@ -646,10 +658,6 @@ func (s *State) NormalizeExpedition() {
 			}
 		}
 	}
-	if exp.Width < 1 || exp.Height < 1 || exp.Danger < 1 {
-		s.Expedition = nil
-		return
-	}
 	if node := exp.Nodes[exp.Current]; node != nil && node.Location != "" {
 		s.Meta.Location = node.Location
 	}
@@ -662,7 +670,7 @@ func (s *State) NormalizeExpedition() {
 
 // ExpeditionMap returns nodes in row-major order for rendering.
 func ExpeditionMap(exp *Expedition) [][]*MapNode {
-	if exp == nil {
+	if exp == nil || !exp.hasValidSize() {
 		return nil
 	}
 	rows := make([][]*MapNode, exp.Height)

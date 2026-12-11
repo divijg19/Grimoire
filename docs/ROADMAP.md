@@ -20,7 +20,8 @@ commands may still change between releases.
 | v0.1.3 (Testing foundation) | Shipped | Unit/regression suites for mechanics, adapters and TUI render helpers. |
 | v0.1.4 (CI automation) | Shipped | Tag-triggered tests and multi-platform builds. |
 | v0.1.5 (Installer artifacts) | Shipped | Release assets installable through the curl installer. |
-| **v0.2.0** | **Implemented (tag pending)** | Consolidates the former v0.1.6, v0.1.7 and pre-v1.0 work plus the new asks. Not a stability release. |
+| v0.2.0 | Shipped | Consolidates the former v0.1.6, v0.1.7 and pre-v1.0 work. |
+| **v0.2.1** | **In preparation** | Versioned binary names, user-local installation, MIT licensing, and correctness fixes. |
 
 ## v0.2.0 scope
 

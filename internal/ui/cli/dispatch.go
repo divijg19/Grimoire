@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -12,16 +13,28 @@ import (
 
 // dispatch runs one command. It returns true when the shell should exit.
 func (a *App) dispatch(line string) bool {
-	parts := ui.SplitArgs(line)
+	quit, err := a.dispatchArgs(ui.SplitArgs(line))
+	if err != nil {
+		fmt.Fprintln(a.out, c(err.Error(), red))
+	}
+	return quit
+}
+
+func (a *App) dispatchArgs(parts []string) (bool, error) {
 	if len(parts) == 0 {
-		return false
+		return false, nil
 	}
 	cmd := parts[0]
 	args := parts[1:]
 
 	if a.state.Encounter != nil && !combatAllowed(cmd) {
-		fmt.Fprintln(a.out, c("Finish the encounter first: attack, defend, flee, use <item>, status.", yellow))
-		return false
+		return false, errors.New("finish the encounter first: attack, defend, flee, use <item>, status")
+	}
+	if a.state.Encounter == nil {
+		switch cmd {
+		case "attack", "a", "defend", "d", "flee", "f":
+			return false, errors.New("no active encounter")
+		}
 	}
 
 	var (
@@ -33,7 +46,7 @@ func (a *App) dispatch(line string) bool {
 
 	case "help", "?":
 		PrintHelp(a.out, a.dev, ui.NameArg(args))
-		return false
+		return false, nil
 
 	case "status":
 		if a.state.Encounter != nil {
@@ -41,7 +54,7 @@ func (a *App) dispatch(line string) bool {
 		} else {
 			RenderHUD(a.out, a.state)
 		}
-		return false
+		return false, nil
 
 	case "attack", "a":
 		events = engine.CombatAttack(a.state, a.rng)
@@ -56,16 +69,16 @@ func (a *App) dispatch(line string) bool {
 		events, err = engine.Explore(a.state, a.rng)
 
 	case "hunt":
-		extra, ok := a.intArg(args, 0, "hunt expects an integer extra_sp")
-		if !ok {
-			return false
+		extra, parseErr := intArg(args, 0, "hunt expects an integer extra_sp")
+		if parseErr != nil {
+			return false, parseErr
 		}
 		events, err = engine.Hunt(a.state, extra, a.rng)
 
 	case "rest":
-		sp, ok := a.intArg(args, 1, "rest expects an integer sp amount")
-		if !ok {
-			return false
+		sp, parseErr := intArg(args, 1, "rest expects an integer sp amount")
+		if parseErr != nil {
+			return false, parseErr
 		}
 		events, err = engine.Rest(a.state, sp)
 
@@ -74,7 +87,7 @@ func (a *App) dispatch(line string) bool {
 		if itemID == "" {
 			itemID = a.promptChoice("Use which item?", a.consumableIDs())
 			if itemID == "" {
-				return false
+				return false, nil
 			}
 		}
 		if a.state.Encounter != nil {
@@ -85,11 +98,11 @@ func (a *App) dispatch(line string) bool {
 
 	case "pack", "inventory", "i":
 		a.showPack()
-		return false
+		return false, nil
 
 	case "map", "m":
 		a.showMap()
-		return false
+		return false, nil
 
 	case "travel":
 		if a.state.Expedition != nil {
@@ -102,7 +115,7 @@ func (a *App) dispatch(line string) bool {
 			if choice == "" {
 				choice = a.promptChoice("Travel to which room?", options)
 				if choice == "" {
-					return false
+					return false, nil
 				}
 			}
 			events, err = engine.TravelNode(a.state, choice, a.rng)
@@ -112,21 +125,21 @@ func (a *App) dispatch(line string) bool {
 		if locationID == "" {
 			locationID = a.promptChoice("Travel to which location?", a.locationIDs())
 			if locationID == "" {
-				return false
+				return false, nil
 			}
 		}
 		events, err = engine.Travel(a.state, locationID)
 
 	case "shop":
 		a.showShop()
-		return false
+		return false, nil
 
 	case "buy":
 		itemID := ui.NameArg(args)
 		if itemID == "" {
 			itemID = a.promptChoice("Buy which item?", a.shopItemIDs())
 			if itemID == "" {
-				return false
+				return false, nil
 			}
 		}
 		events, err = engine.BuyItem(a.state, itemID)
@@ -136,7 +149,7 @@ func (a *App) dispatch(line string) bool {
 		if itemID == "" {
 			itemID = a.promptChoice("Sell which item?", a.sellableIDs())
 			if itemID == "" {
-				return false
+				return false, nil
 			}
 		}
 		events, err = engine.SellItem(a.state, itemID)
@@ -149,7 +162,7 @@ func (a *App) dispatch(line string) bool {
 		if itemID == "" {
 			itemID = a.promptChoice("Equip which item?", a.equipmentIDs())
 			if itemID == "" {
-				return false
+				return false, nil
 			}
 		}
 		events, err = engine.EquipItem(a.state, itemID)
@@ -159,30 +172,28 @@ func (a *App) dispatch(line string) bool {
 		if slot == "" {
 			slot = a.promptChoice("Unequip which slot?", a.equippedSlots())
 			if slot == "" {
-				return false
+				return false, nil
 			}
 		}
 		events, err = engine.UnequipItem(a.state, slot)
 
 	case "quest":
 		a.showQuest()
-		return false
+		return false, nil
 
 	case "skills", "skill", "k":
 		a.showSkills()
-		return false
+		return false, nil
 
 	case "unlock", "learn":
 		if len(args) == 0 {
-			fmt.Fprintln(a.out, c("Usage: unlock <skill_id>", yellow))
-			return false
+			return false, errors.New("usage: unlock <skill_id>")
 		}
 		events, err = engine.UnlockSkill(a.state, args[0])
 
 	case "mastery":
 		if len(args) == 0 {
-			fmt.Fprintln(a.out, c("Usage: mastery <skill_id>", yellow))
-			return false
+			return false, errors.New("usage: mastery <skill_id>")
 		}
 		events, err = engine.UpgradeMastery(a.state, args[0])
 
@@ -196,102 +207,97 @@ func (a *App) dispatch(line string) bool {
 			a.dev = true
 			fmt.Fprintln(a.out, cs("The sealed pages open. The Arcane Console is yours.", bold, magenta))
 		}
-		return false
+		return false, nil
 
 	case "lock":
 		a.dev = false
 		fmt.Fprintln(a.out, c("The Arcane Console closes.", dim))
-		return false
+		return false, nil
 
 	case "set":
-		if !a.requireDev() {
-			return false
+		if err := a.requireDev(); err != nil {
+			return false, err
 		}
 		if len(args) < 2 {
-			fmt.Fprintln(a.out, c("Usage: set <path> <value>", yellow))
-			return false
+			return false, errors.New("usage: set <path> <value>")
 		}
 		if err := engine.DevSet(a.state, args[0], strings.Join(args[1:], " ")); err != nil {
-			fmt.Fprintln(a.out, c("Error: "+err.Error(), red))
-			return false
+			return false, err
 		}
-		_ = a.store.Save(a.state)
+		if err := a.store.Save(a.state); err != nil {
+			return false, fmt.Errorf("auto-save failed: %w", err)
+		}
 		fmt.Fprintln(a.out, c("Set "+args[0]+".", green))
-		return false
+		return false, nil
 
 	case "grant":
-		if !a.requireDev() {
-			return false
+		if err := a.requireDev(); err != nil {
+			return false, err
 		}
 		if len(args) == 0 {
-			fmt.Fprintln(a.out, c("Usage: grant <item_id> [qty]", yellow))
-			return false
+			return false, errors.New("usage: grant <item_id> [qty]")
 		}
-		qty, ok := a.intArg(args[1:], 1, "grant expects an integer qty")
-		if !ok {
-			return false
+		qty, parseErr := intArg(args[1:], 1, "grant expects an integer qty")
+		if parseErr != nil {
+			return false, parseErr
 		}
 		events, err = engine.DevGrant(a.state, args[0], qty)
 
 	case "spawn":
-		if !a.requireDev() {
-			return false
+		if err := a.requireDev(); err != nil {
+			return false, err
 		}
 		if len(args) == 0 {
-			fmt.Fprintln(a.out, c("Usage: spawn <enemy_id>", yellow))
-			return false
+			return false, errors.New("usage: spawn <enemy_id>")
 		}
 		events, err = engine.DevSpawn(a.state, args[0], a.rng)
 
 	case "heal":
-		if !a.requireDev() {
-			return false
+		if err := a.requireDev(); err != nil {
+			return false, err
 		}
 		events = engine.DevHeal(a.state)
 
 	case "xp":
-		if !a.requireDev() {
-			return false
+		if err := a.requireDev(); err != nil {
+			return false, err
 		}
-		n, ok := a.intArg(args, 1, "xp expects an integer amount")
-		if !ok {
-			return false
+		n, parseErr := intArg(args, 1, "xp expects an integer amount")
+		if parseErr != nil {
+			return false, parseErr
 		}
 		events = engine.DevXP(a.state, n)
 
 	case "gold":
-		if !a.requireDev() {
-			return false
+		if err := a.requireDev(); err != nil {
+			return false, err
 		}
-		n, ok := a.intArg(args, 1, "gold expects an integer amount")
-		if !ok {
-			return false
+		n, parseErr := intArg(args, 1, "gold expects an integer amount")
+		if parseErr != nil {
+			return false, parseErr
 		}
 		events = engine.DevGold(a.state, n)
 
-	case "save":
+	case "save", "exit", "quit":
+		quit := cmd != "save"
 		if err := a.store.Save(a.state); err != nil {
-			fmt.Fprintln(a.out, c("Save failed: "+err.Error(), red))
+			return quit, fmt.Errorf("save failed: %w", err)
+		}
+		if quit {
+			fmt.Fprintln(a.out, c("Game saved. Goodbye.", green))
 		} else {
 			fmt.Fprintln(a.out, c("Game saved.", green))
 		}
-		return false
-
-	case "exit", "quit":
-		if err := a.store.Save(a.state); err != nil {
-			fmt.Fprintln(a.out, c("Save failed: "+err.Error(), red))
-		} else {
-			fmt.Fprintln(a.out, c("Game saved. Goodbye.", green))
-		}
-		return true
+		return quit, nil
 
 	default:
-		fmt.Fprintln(a.out, c("Unknown command. Type 'help'.", yellow))
-		return false
+		return false, fmt.Errorf("unknown command %q; type 'help' for available commands", cmd)
 	}
 
-	a.handle(events, err)
-	return false
+	if err != nil {
+		return false, err
+	}
+	return false, a.handle(events)
 }
 
 func combatAllowed(cmd string) bool {
@@ -338,24 +344,22 @@ func statusTextCLI(list []engine.StatusInstance) string {
 	return strings.Join(parts, ", ")
 }
 
-func (a *App) intArg(args []string, fallback int, message string) (int, bool) {
+func intArg(args []string, fallback int, message string) (int, error) {
 	if len(args) == 0 {
-		return fallback, true
+		return fallback, nil
 	}
 	n, err := strconv.Atoi(args[0])
 	if err != nil {
-		fmt.Fprintln(a.out, c(message, yellow))
-		return 0, false
+		return 0, errors.New(message)
 	}
-	return n, true
+	return n, nil
 }
 
-func (a *App) requireDev() bool {
+func (a *App) requireDev() error {
 	if a.dev {
-		return true
+		return nil
 	}
-	fmt.Fprintln(a.out, c("The Arcane Console is sealed. Type 'arcana' first.", magenta))
-	return false
+	return errors.New("the Arcane Console is sealed; type 'arcana' first")
 }
 
 func (a *App) showMap() {

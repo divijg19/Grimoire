@@ -82,7 +82,8 @@ race detector and uploads coverage. The Go toolchain floats to the latest
   second run. Checks run alongside cross-builds for Linux and macOS
   (amd64/arm64) and Windows (amd64).
 - `.github/workflows/release.yml` runs on version-tag pushes and calls CI.
-  After all checks and builds pass, it publishes the five Go binaries,
+  After all checks and builds pass, it publishes the five Go binaries as
+  `grimoire_<tag>_<os>_<arch>` (`.exe` on Windows), along with
   `checksums.txt`, and generated release notes. The tag is
   injected into the binary through `-ldflags`.
 - Reruns leave published releases alone and only resume a draft if its
@@ -92,7 +93,8 @@ To cut a release:
 
 1. Ensure the version is documented (`CHANGELOG.md`, `docs/ROADMAP.md`).
 2. Run the full local verification above.
-3. Tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. After the PR is merged, fetch `main`, then tag and push its release commit:
+   `git tag -a vX.Y.Z origin/main -m "Grimoire vX.Y.Z" && git push origin vX.Y.Z`.
 4. The workflow publishes the Go binaries and their checksum manifest. The
    installer runs from the repository and downloads the appropriate binary.
 
